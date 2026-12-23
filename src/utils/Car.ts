@@ -1,423 +1,331 @@
 import * as THREE from "three";
 import * as CANNON from "cannon-es";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
-import { CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
+
+export type CarType = "pickup" | "sedan" | "jeep" | "supercar";
+
+export const CAR_TYPES: CarType[] = ["pickup", "sedan", "jeep", "supercar"];
+
+type CarSpec = {
+  color: number;
+  mass: number;
+  bodyHeight: number;
+  wheelHeight: number;
+  bodyOffset: number;
+  maxVelocity: number;
+  turning: number;
+};
+
+export const CAR_SPECS: Record<CarType, CarSpec> = {
+  pickup: {
+    color: 0xffbd00,
+    mass: 700,
+    bodyHeight: 0.4,
+    wheelHeight: -0.5,
+    bodyOffset: -0.2,
+    maxVelocity: 60,
+    turning: 0.25
+  },
+  sedan: {
+    color: 0xfefefe,
+    mass: 500,
+    bodyHeight: 0.3,
+    wheelHeight: -0.4,
+    bodyOffset: -0.2,
+    maxVelocity: 80,
+    turning: 0.2
+  },
+  jeep: {
+    color: 0x68cbf8,
+    mass: 800,
+    bodyHeight: 0.5,
+    wheelHeight: -0.6,
+    bodyOffset: -0.35,
+    maxVelocity: 50,
+    turning: 0.35
+  },
+  supercar: {
+    color: 0xe11d2e,
+    mass: 420,
+    bodyHeight: 0.25,
+    wheelHeight: -0.35,
+    bodyOffset: -0.18,
+    maxVelocity: 115,
+    turning: 0.12
+  }
+};
+
+const WHEEL_OFFSETS = {
+  LF: { x: -0.5, z: -0.6 },
+  RF: { x: 0.5, z: -0.6 },
+  LB: { x: -0.5, z: 0.6 },
+  RB: { x: 0.5, z: 0.6 }
+} as const;
+type WheelId = keyof typeof WHEEL_OFFSETS;
+
+const UP = new THREE.Vector3(0, 1, 0);
+
+// Loaded OBJ templates are shared between every Car of the same type, so their
+// geometry is flagged and must never be disposed with an individual car.
+const modelCache = new Map<string, Promise<THREE.Group>>();
+const loadModel = (carType: string, manager: THREE.LoadingManager) => {
+  let model = modelCache.get(carType);
+  if (!model) {
+    model = new OBJLoader(manager).loadAsync(`/models/${carType}.obj`);
+    model.catch(() => modelCache.delete(carType));
+    modelCache.set(carType, model);
+  }
+  return model;
+};
 
 export class Car {
   car: THREE.Group;
-  type: string;
+  carType: CarType;
+  spec: CarSpec;
   scene: THREE.Scene;
   world: CANNON.World;
   carBody: CANNON.Body;
-  wheelLBMesh: THREE.Mesh;
-  wheelRBMesh: THREE.Mesh;
-  wheelLFMesh: THREE.Mesh;
-  wheelRFMesh: THREE.Mesh;
-  wheelLBBody: CANNON.Body | undefined;
-  wheelRBBody: CANNON.Body | undefined;
-  wheelLFBody: CANNON.Body | undefined;
-  wheelRFBody: CANNON.Body | undefined;
-  constraintLF: CANNON.HingeConstraint | undefined;
-  constraintRF: CANNON.HingeConstraint | undefined;
-  constraintLB: CANNON.HingeConstraint | undefined;
-  constraintRB: CANNON.HingeConstraint | undefined;
-  labelBox: HTMLDivElement;
-  label: HTMLDivElement;
-  messageTimeout: NodeJS.Timeout | null | undefined;
-  carType: string;
-  userName: string | null;
+  wheelMeshes: Record<WheelId, THREE.Mesh>;
+  wheelBodies: Record<WheelId, CANNON.Body>;
+  constraints: Record<WheelId, CANNON.HingeConstraint>;
+  headlights: THREE.SpotLight[] = [];
+  glowMaterials: THREE.MeshBasicMaterial[] = [];
+  disposed = false;
+
   constructor(
     scene: THREE.Scene,
     world: CANNON.World,
-    type: string,
-    carType: string,
+    carType: CarType,
     loaderManager: THREE.LoadingManager,
-    userName: string | null,
-    carPosition?: THREE.Vector3
+    position: THREE.Vector3,
+    yaw = 0
   ) {
+    this.scene = scene;
+    this.world = world;
     this.carType = carType;
-    let carBodyColor: number;
-    let carMass: number;
-    let carBodyHeight: number;
-    let wheelConstraintHeight: number;
-    let bodyHeightOffset: number;
-    this.userName = userName !== "unknown" ? userName : null;
-    switch (this.carType) {
-      case "pickup":
-        carBodyColor = 0xffbd00;
-        carMass = 700;
-        carBodyHeight = 0.4;
-        wheelConstraintHeight = -0.5;
-        bodyHeightOffset = -0.2;
-        break;
-      case "sedan":
-        carBodyColor = 0xfefefe;
-        carMass = 500;
-        carBodyHeight = 0.3;
-        wheelConstraintHeight = -0.4;
-        bodyHeightOffset = -0.2;
-        break;
-      case "jeep":
-        carBodyColor = 0x68cbf8;
-        carMass = 800;
-        carBodyHeight = 0.5;
-        wheelConstraintHeight = -0.6;
-        bodyHeightOffset = -0.35;
-        break;
-      case "supercar":
-        carBodyColor = 0xe11d2e;
-        carMass = 420;
-        carBodyHeight = 0.25;
-        wheelConstraintHeight = -0.35;
-        bodyHeightOffset = -0.18;
-        break;
-      default:
-        carBodyColor = 0x9e0059;
-        carMass = 500;
-        carBodyHeight = 0.4;
-        wheelConstraintHeight = -0.5;
-        bodyHeightOffset = -0.2;
-    }
+    this.spec = CAR_SPECS[carType];
+    const { color, mass, bodyHeight, wheelHeight, bodyOffset } = this.spec;
+
+    const rotation = new THREE.Quaternion().setFromAxisAngle(UP, yaw);
 
     this.car = new THREE.Group();
-    if (this.carType === "supercar") {
-      const supercarObj = this.createSupercarMesh(carBodyColor);
-      supercarObj.position.y = bodyHeightOffset;
-      supercarObj.add(this.createInterior());
-      this.car.add(supercarObj);
-    } else {
-      const loader = new OBJLoader(loaderManager);
+    this.car.position.copy(position);
+    this.car.quaternion.copy(rotation);
 
-      loader.load(`/models/${this.carType}.obj`, (obj) => {
-        obj.children.forEach((mesh) => {
-          mesh.receiveShadow = true;
-          mesh.castShadow = true;
-          if (mesh.name.includes("body"))
-            // @ts-ignore
-            mesh.material = new THREE.MeshPhysicalMaterial({
+    if (carType === "supercar") {
+      const supercar = this.createSupercarMesh(color);
+      supercar.position.y = bodyOffset;
+      supercar.add(this.createInterior());
+      this.car.add(supercar);
+    } else {
+      loadModel(carType, loaderManager).then((template) => {
+        if (this.disposed) return;
+        const obj = template.clone();
+        obj.traverse((child) => {
+          if (!(child instanceof THREE.Mesh)) return;
+          child.userData.shared = true;
+          child.receiveShadow = true;
+          child.castShadow = true;
+          const name = child.name;
+          if (name.includes("body"))
+            child.material = new THREE.MeshPhysicalMaterial({
               metalness: 0,
               roughness: 1,
               reflectivity: 0.2,
-              color: carBodyColor
+              color
             });
-          if (mesh.name.includes("wheel"))
-            // @ts-ignore
-            mesh.material = new THREE.MeshLambertMaterial({
-              color: 0x000000
+          if (name.includes("wheel"))
+            child.material = new THREE.MeshLambertMaterial({ color: 0x000000 });
+          if (name.includes("headlight")) {
+            const glow = new THREE.MeshBasicMaterial({ color: 0xfafd0f });
+            this.glowMaterials.push(glow);
+            child.material = glow;
+          }
+          if (name.includes("taillight")) {
+            const glow = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+            this.glowMaterials.push(glow);
+            child.material = glow;
+          }
+          if (name.includes("bumper"))
+            child.material = new THREE.MeshStandardMaterial({
+              color: 0xffffff
             });
-          if (mesh.name.includes("headlight"))
-            // @ts-ignore
-            mesh.material = new THREE.MeshLambertMaterial({
-              color: 0xfafd0f
-            });
-          if (mesh.name.includes("taillight"))
-            // @ts-ignore
-            mesh.material = new THREE.MeshLambertMaterial({ color: 0xff0000 });
-          if (mesh.name.includes("bumper"))
-            // @ts-ignore
-            mesh.material = new THREE.MeshStandardMaterial({ color: 0xffffff });
-
-          if (mesh.name.includes("window"))
-            // @ts-ignore
-            mesh.material = new THREE.MeshPhysicalMaterial({
+          if (name.includes("window"))
+            child.material = new THREE.MeshPhysicalMaterial({
               metalness: 0,
               roughness: 0.1,
               transmission: 1,
               reflectivity: 0.5,
-              envMapIntensity: 1,
               clearcoat: 0.2,
               clearcoatRoughness: 0.1,
               color: 0xffffff
             });
         });
-        obj.position.y = bodyHeightOffset;
+        obj.position.y = bodyOffset;
         obj.add(this.createInterior());
         this.car.add(obj);
       });
     }
 
-    this.scene = scene;
-    this.world = world;
-    this.type = type;
-    this.labelBox = document.createElement("div");
-    this.label = document.createElement("div");
-    // const carBodyGeometry: THREE.BoxGeometry = new THREE.BoxGeometry(1, 0.5, 2);
-    // const carBodyMesh: THREE.Mesh = new THREE.Mesh(
-    //   carBodyGeometry,
-    //   new THREE.MeshLambertMaterial({ color: 0xff0000 })
-    // );
-    // carBodyMesh.position.y = -0.25;
-    // carBodyMesh.castShadow = true;
-    // carBodyMesh.receiveShadow = true;
-    // this.car.add(carBodyMesh);
-    // const carCabinMesh: THREE.Mesh = new THREE.Mesh(
-    //   new THREE.BoxGeometry(0.9, 0.4, 1),
-    //   new THREE.MeshLambertMaterial({ color: 0xffffff })
-    // );
-    // carCabinMesh.position.y = 0.05;
-    // carCabinMesh.position.z = 0.4;
-    // carCabinMesh.castShadow = true;
-    this.car.layers.enableAll();
-    this.labelBox.className = "labelBox";
-    this.labelBox.appendChild(this.label);
-    this.label.textContent = "";
-    this.label.className = "label";
-
-    const label = new CSS2DObject(this.labelBox);
-    label.position.set(0, 0, 0);
-    this.car.add(label);
-    label.layers.set(0);
-
-    if (carPosition) {
-      this.car.position.copy(carPosition);
-    } else {
-      this.car.position.y = 0.5;
-      this.car.position.x = Math.floor(Math.random() * 20) - 10;
-      this.car.position.z = Math.floor(Math.random() * 20) - 10;
+    for (const side of [-0.5, 0.5]) {
+      const headlight = new THREE.SpotLight(0xffffff, 0, 45);
+      const target = new THREE.Object3D();
+      target.position.set(side, -0.3, -100);
+      headlight.position.set(side, -0.2, -0.5);
+      headlight.target = target;
+      headlight.angle = side < 0 ? Math.PI / 5 : Math.PI / 6;
+      headlight.decay = 1;
+      headlight.penumbra = 0.5;
+      this.car.add(headlight);
+      this.car.add(target);
+      this.headlights.push(headlight);
     }
-
-    // heade lights
-    const headlightL = new THREE.SpotLight(0xffffff, 0.5);
-    const headlightLChaseL = new THREE.Object3D();
-    headlightLChaseL.position.set(-0.5, -0.3, -100);
-    headlightL.position.set(-0.5, -0.2, -0.5);
-    headlightL.target = headlightLChaseL;
-    headlightL.shadow.mapSize.width = 512;
-    headlightL.shadow.mapSize.height = 512;
-    headlightL.shadow.camera.near = 0.5;
-    headlightL.shadow.camera.far = 20;
-    headlightL.shadow.camera.fov = 5;
-    headlightL.shadow.blurSamples = 10;
-    headlightL.angle = Math.PI / 5;
-    headlightL.decay = 0.5;
-    headlightL.penumbra = 0.5;
-    headlightL.intensity = 0.5;
-    this.car.add(headlightL);
-    this.car.add(headlightL.target);
-    // const spotLightHelperL = new THREE.SpotLightHelper(headlightL);
-    // this.scene.add(spotLightHelperL);
-
-    const headlightR = new THREE.SpotLight(0xffffff, 0.5);
-    const headlightLChaseR = new THREE.Object3D();
-    headlightLChaseR.position.set(0.5, -0.3, -100);
-    headlightR.position.set(0.5, -0.2, -0.5);
-    headlightR.target = headlightLChaseR;
-    headlightR.shadow.mapSize.width = 512;
-    headlightR.shadow.mapSize.height = 512;
-    headlightR.shadow.camera.near = 0.5;
-    headlightR.shadow.camera.far = 20;
-    headlightR.shadow.camera.fov = 5;
-    headlightR.shadow.blurSamples = 10;
-    headlightR.angle = Math.PI / 6;
-    headlightR.decay = 0.5;
-    headlightR.penumbra = 0.5;
-    headlightR.intensity = 0.5;
-    this.car.add(headlightR);
-    this.car.add(headlightR.target);
-    // const spotLightHelper = new THREE.SpotLightHelper(headlightR);
-    // this.scene.add(spotLightHelper);
-
-    // this.car.add(carCabinMesh);
 
     this.scene.add(this.car);
 
-    const carBodyShape = new CANNON.Box(new CANNON.Vec3(0.6, carBodyHeight, 1));
-    this.carBody = new CANNON.Body({ mass: carMass });
-    this.carBody.addShape(carBodyShape);
-    this.carBody.linearDamping = 0;
-    this.carBody.position.x = this.car.position.x;
-    this.carBody.position.y = this.car.position.y;
-    this.carBody.position.z = this.car.position.z;
+    this.carBody = new CANNON.Body({ mass });
+    this.carBody.addShape(new CANNON.Box(new CANNON.Vec3(0.6, bodyHeight, 1)));
+    this.carBody.position.set(position.x, position.y, position.z);
+    this.carBody.quaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
     this.world.addBody(this.carBody);
 
-    //attach wheels
     const wheelMaterial = new CANNON.Material("wheelMaterial");
     wheelMaterial.friction = 0.5;
     wheelMaterial.restitution = 0.5;
     const wheelMeshMaterial = new THREE.MeshLambertMaterial({
       color: 0x000000
     });
-    const wheelLFGeometry: THREE.CylinderGeometry = new THREE.CylinderGeometry(
-      0.22,
-      0.22,
-      0.2,
-      20
-    );
-    wheelLFGeometry.rotateZ(Math.PI / 2);
-    this.wheelLFMesh = new THREE.Mesh(wheelLFGeometry, wheelMeshMaterial);
-    if (type === "remote") {
-      this.wheelLFMesh.position.x = -0.5;
-      this.wheelLFMesh.position.y = -0.5;
-      this.wheelLFMesh.position.z = -0.6;
-    } else {
-      this.wheelLFMesh.position.x = this.car.position.x - 0.5;
-      this.wheelLFMesh.position.y = 0.5;
-      this.wheelLFMesh.position.z = this.car.position.z - 0.6;
-    }
-    this.wheelLFMesh.castShadow = true;
-    // wheel geometries
-    const wheelRFGeometry: THREE.CylinderGeometry = new THREE.CylinderGeometry(
-      0.22,
-      0.22,
-      0.2,
-      20
-    );
-    wheelRFGeometry.rotateZ(Math.PI / 2);
-    this.wheelRFMesh = new THREE.Mesh(wheelRFGeometry, wheelMeshMaterial);
-    if (type === "remote") {
-      this.wheelRFMesh.position.x = 0.5;
-      this.wheelRFMesh.position.y = -0.5;
-      this.wheelRFMesh.position.z = -0.6;
-    } else {
-      this.wheelRFMesh.position.x = this.car.position.x + 0.5;
-      this.wheelRFMesh.position.y = 0.5;
-      this.wheelRFMesh.position.z = this.car.position.z - 0.6;
-    }
-    this.wheelRFMesh.castShadow = true;
-    const wheelLBGeometry: THREE.CylinderGeometry = new THREE.CylinderGeometry(
-      0.22,
-      0.22,
-      0.25,
-      20
-    );
-    wheelLBGeometry.rotateZ(Math.PI / 2);
-    this.wheelLBMesh = new THREE.Mesh(wheelLBGeometry, wheelMeshMaterial);
-    if (type === "remote") {
-      this.wheelLBMesh.position.x = -0.5;
-      this.wheelLBMesh.position.y = -0.5;
-      this.wheelLBMesh.position.z = 0.6;
-    } else {
-      this.wheelLBMesh.position.x = this.car.position.x - 0.5;
-      this.wheelLBMesh.position.y = 0.5;
-      this.wheelLBMesh.position.z = this.car.position.z + 0.6;
-    }
-    this.wheelLBMesh.castShadow = true;
-    const wheelRBGeometry: THREE.CylinderGeometry = new THREE.CylinderGeometry(
-      0.22,
-      0.22,
-      0.25,
-      20
-    );
-    wheelRBGeometry.rotateZ(Math.PI / 2);
-    this.wheelRBMesh = new THREE.Mesh(wheelRBGeometry, wheelMeshMaterial);
-    if (type === "remote") {
-      this.wheelRBMesh.position.x = 0.5;
-      this.wheelRBMesh.position.y = -0.5;
-      this.wheelRBMesh.position.z = 0.6;
-    } else {
-      this.wheelRBMesh.position.x = this.car.position.x + 0.5;
-      this.wheelRBMesh.position.y = 0.5;
-      this.wheelRBMesh.position.z = this.car.position.z + 0.6;
-    }
-    this.wheelRBMesh.castShadow = true;
 
-    if (type === "host") {
-      this.scene.add(this.wheelRFMesh);
-      this.scene.add(this.wheelLFMesh);
-      this.scene.add(this.wheelRBMesh);
-      this.scene.add(this.wheelLBMesh);
-    } else {
-      this.car.add(this.wheelRFMesh);
-      this.car.add(this.wheelLFMesh);
-      this.car.add(this.wheelRBMesh);
-      this.car.add(this.wheelLBMesh);
-    }
+    const makeWheel = (id: WheelId) => {
+      const front = id === "LF" || id === "RF";
+      const geometry = new THREE.CylinderGeometry(
+        0.22,
+        0.22,
+        front ? 0.2 : 0.25,
+        20
+      );
+      geometry.rotateZ(Math.PI / 2);
+      const mesh = new THREE.Mesh(geometry, wheelMeshMaterial);
+      mesh.castShadow = true;
+      const offset = WHEEL_OFFSETS[id];
+      mesh.position
+        .set(offset.x, 0, offset.z)
+        .applyQuaternion(rotation)
+        .add(position);
+      mesh.quaternion.copy(rotation);
+      this.scene.add(mesh);
 
-    // wheel bodies
-    if (type === "host") {
-      const wheelLFShape = new CANNON.Sphere(0.22);
-      this.wheelLFBody = new CANNON.Body({
-        mass: 500,
+      const body = new CANNON.Body({
+        mass: front ? 500 : 600,
         material: wheelMaterial
       });
-      this.wheelLFBody.addShape(wheelLFShape);
-      this.wheelLFBody.position.x = this.wheelLFMesh.position.x;
-      this.wheelLFBody.position.y = this.wheelLFMesh.position.y;
-      this.wheelLFBody.position.z = this.wheelLFMesh.position.z;
-      this.world.addBody(this.wheelLFBody);
+      body.addShape(new CANNON.Sphere(0.22));
+      body.position.set(mesh.position.x, mesh.position.y, mesh.position.z);
+      body.quaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
+      this.world.addBody(body);
 
-      const wheelRFShape = new CANNON.Sphere(0.22);
-      this.wheelRFBody = new CANNON.Body({
-        mass: 500,
-        material: wheelMaterial
+      const constraint = new CANNON.HingeConstraint(this.carBody, body, {
+        pivotA: new CANNON.Vec3(offset.x, wheelHeight, offset.z),
+        axisA: new CANNON.Vec3(1, 0, 0),
+        maxForce: 1e6
       });
-      this.wheelRFBody.addShape(wheelRFShape);
-      this.wheelRFBody.position.x = this.wheelRFMesh.position.x;
-      this.wheelRFBody.position.y = this.wheelRFMesh.position.y;
-      this.wheelRFBody.position.z = this.wheelRFMesh.position.z;
-      this.world.addBody(this.wheelRFBody);
+      this.world.addConstraint(constraint);
+      return { mesh, body, constraint };
+    };
 
-      const wheelLBShape = new CANNON.Sphere(0.22);
-      this.wheelLBBody = new CANNON.Body({
-        mass: 600,
-        material: wheelMaterial
-      });
-      this.wheelLBBody.addShape(wheelLBShape);
-      this.wheelLBBody.position.x = this.wheelLBMesh.position.x;
-      this.wheelLBBody.position.y = this.wheelLBMesh.position.y;
-      this.wheelLBBody.position.z = this.wheelLBMesh.position.z;
-      this.world.addBody(this.wheelLBBody);
+    const LF = makeWheel("LF");
+    const RF = makeWheel("RF");
+    const LB = makeWheel("LB");
+    const RB = makeWheel("RB");
+    this.wheelMeshes = { LF: LF.mesh, RF: RF.mesh, LB: LB.mesh, RB: RB.mesh };
+    this.wheelBodies = { LF: LF.body, RF: RF.body, LB: LB.body, RB: RB.body };
+    this.constraints = {
+      LF: LF.constraint,
+      RF: RF.constraint,
+      LB: LB.constraint,
+      RB: RB.constraint
+    };
+    // rear wheel drive
+    this.constraints.LB.enableMotor();
+    this.constraints.RB.enableMotor();
+  }
 
-      const wheelRBShape = new CANNON.Sphere(0.22);
-      this.wheelRBBody = new CANNON.Body({
-        mass: 600,
-        material: wheelMaterial
-      });
-      this.wheelRBBody.addShape(wheelRBShape);
-      this.wheelRBBody.position.x = this.wheelRBMesh.position.x;
-      this.wheelRBBody.position.y = this.wheelRBMesh.position.y;
-      this.wheelRBBody.position.z = this.wheelRBMesh.position.z;
-      this.world.addBody(this.wheelRBBody);
+  drive(motorSpeed: number, steer: number) {
+    this.constraints.LB.setMotorSpeed(motorSpeed);
+    this.constraints.RB.setMotorSpeed(motorSpeed);
+    this.constraints.LF.axisA.z = steer;
+    this.constraints.RF.axisA.z = steer;
+  }
 
-      const leftFrontAxis = new CANNON.Vec3(1, 0, 0);
-      const rightFrontAxis = new CANNON.Vec3(1, 0, 0);
-      const leftBackAxis = new CANNON.Vec3(1, 0, 0);
-      const rightBackAxis = new CANNON.Vec3(1, 0, 0);
+  teleport(position: THREE.Vector3, yaw: number) {
+    const rotation = new THREE.Quaternion().setFromAxisAngle(UP, yaw);
+    // Previous/interpolated state must match too, or the mesh lerps across the map.
+    const place = (body: CANNON.Body, p: THREE.Vector3) => {
+      body.position.set(p.x, p.y, p.z);
+      body.previousPosition.copy(body.position);
+      body.interpolatedPosition.copy(body.position);
+      body.quaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
+      body.previousQuaternion.copy(body.quaternion);
+      body.interpolatedQuaternion.copy(body.quaternion);
+      body.velocity.setZero();
+      body.angularVelocity.setZero();
+      body.wakeUp();
+    };
+    place(this.carBody, position);
+    (Object.keys(this.wheelBodies) as WheelId[]).forEach((id) => {
+      const offset = WHEEL_OFFSETS[id];
+      place(
+        this.wheelBodies[id],
+        new THREE.Vector3(offset.x, 0, offset.z)
+          .applyQuaternion(rotation)
+          .add(position)
+      );
+    });
+    this.drive(0, 0);
+    this.update();
+  }
 
-      this.constraintLF = new CANNON.HingeConstraint(
-        this.carBody,
-        this.wheelLFBody,
-        {
-          pivotA: new CANNON.Vec3(-0.5, wheelConstraintHeight, -0.6),
-          axisA: leftFrontAxis,
-          maxForce: 1e6
-        }
+  get speed() {
+    return this.carBody.velocity.length();
+  }
+
+  setNight(night: boolean) {
+    // Toggling visibility would change the light count and recompile every material.
+    this.headlights.forEach((light) => {
+      light.intensity = night ? 18 : 0;
+    });
+  }
+
+  update() {
+    const { interpolatedPosition: p, interpolatedQuaternion: q } = this.carBody;
+    this.car.position.set(p.x, p.y, p.z);
+    this.car.quaternion.set(q.x, q.y, q.z, q.w);
+    (Object.keys(this.wheelBodies) as WheelId[]).forEach((id) => {
+      const body = this.wheelBodies[id];
+      const mesh = this.wheelMeshes[id];
+      mesh.position.set(
+        body.interpolatedPosition.x,
+        body.interpolatedPosition.y,
+        body.interpolatedPosition.z
       );
-      this.world.addConstraint(this.constraintLF);
-      this.constraintRF = new CANNON.HingeConstraint(
-        this.carBody,
-        this.wheelRFBody,
-        {
-          pivotA: new CANNON.Vec3(0.5, wheelConstraintHeight, -0.6),
-          axisA: rightFrontAxis,
-          maxForce: 1e6
-        }
+      mesh.quaternion.set(
+        body.interpolatedQuaternion.x,
+        body.interpolatedQuaternion.y,
+        body.interpolatedQuaternion.z,
+        body.interpolatedQuaternion.w
       );
-      this.world.addConstraint(this.constraintRF);
-      this.constraintLB = new CANNON.HingeConstraint(
-        this.carBody,
-        this.wheelLBBody,
-        {
-          pivotA: new CANNON.Vec3(-0.5, wheelConstraintHeight, 0.6),
-          axisA: leftBackAxis,
-          maxForce: 1e6
-        }
-      );
-      this.world.addConstraint(this.constraintLB);
-      this.constraintRB = new CANNON.HingeConstraint(
-        this.carBody,
-        this.wheelRBBody,
-        {
-          pivotA: new CANNON.Vec3(0.5, wheelConstraintHeight, 0.6),
-          axisA: rightBackAxis,
-          maxForce: 1e6
-        }
-      );
-      this.world.addConstraint(this.constraintRB);
-      //rear wheel drive
-      this.constraintLB.enableMotor();
-      this.constraintRB.enableMotor();
-    }
+    });
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.scene.remove(this.car);
+    Object.values(this.wheelMeshes).forEach((mesh) => this.scene.remove(mesh));
+    Object.values(this.constraints).forEach((c) => this.world.removeConstraint(c));
+    Object.values(this.wheelBodies).forEach((b) => this.world.removeBody(b));
+    this.world.removeBody(this.carBody);
+    disposeObject(this.car);
+    Object.values(this.wheelMeshes).forEach(disposeObject);
   }
 
   createSupercarMesh(bodyColor: number) {
@@ -446,6 +354,7 @@ export class Car {
     });
     const headlightMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
     const taillightMat = new THREE.MeshBasicMaterial({ color: 0xff1e27 });
+    this.glowMaterials.push(headlightMat, taillightMat);
     const exhaustMat = new THREE.MeshStandardMaterial({
       color: 0x9ca3af,
       metalness: 0.8,
@@ -506,7 +415,7 @@ export class Car {
       );
     }
 
-    // Cabin roof & A/B pillars
+    // Cabin roof
     addPart(new THREE.BoxGeometry(0.86, 0.06, 0.66), paintMat, 0, 0.45, -0.02);
     // Windshield
     addPart(
@@ -563,8 +472,9 @@ export class Car {
   // Coordinates are in the OBJ model's space: forward is -z, driver sits on +x
   // (right-hand drive). Only parts above beltY show through the windows.
   createInterior() {
-    const cabins: {
-      [carType: string]: {
+    const cabins: Record<
+      CarType,
+      {
         halfWidth: number;
         beltY: number;
         roofY: number;
@@ -572,8 +482,8 @@ export class Car {
         rearZ: number;
         rearBench: boolean;
         upholstery: number;
-      };
-    } = {
+      }
+    > = {
       pickup: {
         halfWidth: 0.48,
         beltY: 0.24,
@@ -611,7 +521,7 @@ export class Car {
         upholstery: 0x991b1b
       }
     };
-    const cabin = cabins[this.carType] ?? cabins.pickup;
+    const cabin = cabins[this.carType];
     const { halfWidth, beltY, roofY, frontZ, rearZ } = cabin;
 
     const interior = new THREE.Group();
@@ -695,139 +605,18 @@ export class Car {
 
     return interior;
   }
-
-  addChaseCam(chaseCam: THREE.Object3D) {
-    this.car.add(chaseCam);
-  }
-
-  addMessage(msg: string) {
-    this.label.textContent = msg;
-    this.labelBox.classList.add("show");
-    if (this.messageTimeout) clearTimeout(this.messageTimeout);
-    this.messageTimeout = setTimeout(
-      () => {
-        this.label.textContent = "";
-        this.labelBox.classList.remove("show");
-      },
-      msg.length < 5 ? 5000 : msg.length * 1000
-    );
-  }
-
-  updateCarPosition(
-    carPosition?: THREE.Vector3,
-    carRotation?: THREE.Quaternion,
-    wheelPosition?: {
-      LF: THREE.Vector3;
-      RF: THREE.Vector3;
-      LB: THREE.Vector3;
-      RB: THREE.Vector3;
-    },
-    wheelRotation?: {
-      LF: THREE.Quaternion;
-      RF: THREE.Quaternion;
-      LB: THREE.Quaternion;
-      RB: THREE.Quaternion;
-    }
-  ) {
-    if (carPosition && carRotation && wheelPosition && wheelRotation) {
-      this.car.position.lerp(carPosition, 0.1);
-      this.car.position.set(carPosition.x, carPosition.y, carPosition.z);
-      this.car.quaternion.set(
-        carRotation.x,
-        carRotation.y,
-        carRotation.z,
-        carRotation.w
-      );
-      this.carBody.position.set(carPosition.x, carPosition.y, carPosition.z);
-      this.carBody.quaternion.set(
-        carRotation.x,
-        carRotation.y,
-        carRotation.z,
-        carRotation.w
-      );
-    } else if (
-      this.wheelLFBody &&
-      this.wheelRFBody &&
-      this.wheelLBBody &&
-      this.wheelRBBody
-    ) {
-      this.car.position.set(
-        this.carBody.position.x,
-        this.carBody.position.y,
-        this.carBody.position.z
-      );
-
-      this.car.quaternion.set(
-        this.carBody.quaternion.x,
-        this.carBody.quaternion.y,
-        this.carBody.quaternion.z,
-        this.carBody.quaternion.w
-      );
-
-      this.wheelLFMesh.position.set(
-        this.wheelLFBody.position.x,
-        this.wheelLFBody.position.y,
-        this.wheelLFBody.position.z
-      );
-      this.wheelLFMesh.quaternion.set(
-        this.wheelLFBody.quaternion.x,
-        this.wheelLFBody.quaternion.y,
-        this.wheelLFBody.quaternion.z,
-        this.wheelLFBody.quaternion.w
-      );
-
-      this.wheelRFMesh.position.set(
-        this.wheelRFBody.position.x,
-        this.wheelRFBody.position.y,
-        this.wheelRFBody.position.z
-      );
-      this.wheelRFMesh.quaternion.set(
-        this.wheelRFBody.quaternion.x,
-        this.wheelRFBody.quaternion.y,
-        this.wheelRFBody.quaternion.z,
-        this.wheelRFBody.quaternion.w
-      );
-
-      this.wheelLBMesh.position.set(
-        this.wheelLBBody.position.x,
-        this.wheelLBBody.position.y,
-        this.wheelLBBody.position.z
-      );
-      this.wheelLBMesh.quaternion.set(
-        this.wheelLBBody.quaternion.x,
-        this.wheelLBBody.quaternion.y,
-        this.wheelLBBody.quaternion.z,
-        this.wheelLBBody.quaternion.w
-      );
-
-      this.wheelRBMesh.position.set(
-        this.wheelRBBody.position.x,
-        this.wheelRBBody.position.y,
-        this.wheelRBBody.position.z
-      );
-      this.wheelRBMesh.quaternion.set(
-        this.wheelRBBody.quaternion.x,
-        this.wheelRBBody.quaternion.y,
-        this.wheelRBBody.quaternion.z,
-        this.wheelRBBody.quaternion.w
-      );
-    }
-  }
-
-  removeCar() {
-    this.scene.remove(this.car);
-    this.scene.remove(this.wheelLBMesh);
-    this.scene.remove(this.wheelRBMesh);
-    this.scene.remove(this.wheelLFMesh);
-    this.scene.remove(this.wheelRFMesh);
-    this.world.removeBody(this.carBody);
-    if (this.wheelLBBody) this.world.removeBody(this.wheelLBBody);
-    if (this.wheelRBBody) this.world.removeBody(this.wheelRBBody);
-    if (this.wheelLFBody) this.world.removeBody(this.wheelLFBody);
-    if (this.wheelRFBody) this.world.removeBody(this.wheelRFBody);
-    if (this.constraintLF) this.world.removeConstraint(this.constraintLF);
-    if (this.constraintRF) this.world.removeConstraint(this.constraintRF);
-    if (this.constraintLB) this.world.removeConstraint(this.constraintLB);
-    if (this.constraintRB) this.world.removeConstraint(this.constraintRB);
-  }
 }
+
+export const disposeObject = (object: THREE.Object3D) => {
+  object.traverse((child) => {
+    if (!(child instanceof THREE.Mesh || child instanceof THREE.Points)) return;
+    if (!child.userData.shared) child.geometry?.dispose();
+    const materials = Array.isArray(child.material)
+      ? child.material
+      : [child.material];
+    materials.forEach((material: THREE.Material & { map?: THREE.Texture }) => {
+      material.map?.dispose();
+      material.dispose();
+    });
+  });
+};

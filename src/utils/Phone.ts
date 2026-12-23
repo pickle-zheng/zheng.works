@@ -32,10 +32,13 @@ export class Phone {
     phoneMesh.castShadow = true;
     this.PhoneGroup.add(phoneMesh);
     this.video = document.createElement("video");
-    this.video.src = videoSource; // transform gif to mp4
+    this.video.src = videoSource;
     this.video.loop = true;
-    // Load video texture
-    let videoTexture = new THREE.VideoTexture(this.video);
+    // iOS only autoplays inline, muted video.
+    this.video.muted = true;
+    this.video.playsInline = true;
+    this.video.preload = "auto";
+    const videoTexture = new THREE.VideoTexture(this.video);
     videoTexture.format = THREE.RGBAFormat;
     videoTexture.minFilter = THREE.NearestFilter;
     videoTexture.magFilter = THREE.NearestFilter;

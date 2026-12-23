@@ -1,661 +1,652 @@
 import * as THREE from "three";
-
-// import { GUI } from "dat.gui";
 import * as CANNON from "cannon-es";
-import CannonDebugRenderer from "./cannonDebugRenderer";
-import { RefObject } from "react";
-import { Car } from "./Car";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { Car, CarType, CAR_TYPES, disposeObject } from "./Car";
 import { Tree } from "./Tree";
 import { ExperienceBlock } from "./ExperienceBlock";
 import { CATSection } from "./CATSection";
 import { Playground } from "./Playground";
-import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
+import { Collectibles } from "./Collectibles";
+import { Dust, SkidMarks } from "./Effects";
+import { Sound } from "./Sound";
+import {
+  EXPERIENCES,
+  GROUND_SIZE,
+  SectionId,
+  SECTIONS
+} from "./portfolioData";
 
-export class PortFolioPool {
-  scene: THREE.Scene;
-  activeCars: { id: any; carObj: Car; body: CANNON.Body }[] = [];
-  socketId: string | undefined;
-  world: CANNON.World;
+// The car is roughly 2.25× smaller than a real one, so m/s is scaled to feel right.
+const KMH_PER_MS = 3.6 * 2.25;
+const BACKGROUND = 0x18181a;
+
+export type PoolSettings = {
+  chaseCam: boolean;
+  night: boolean;
+  muted: boolean;
+  carType: CarType;
+};
+
+export type PoolCallbacks = {
+  onProgress?: (progress: number) => void;
+  onLoaded?: () => void;
+  onSpeed?: (kmh: number) => void;
+  onNearbyExperience?: (id: string | null) => void;
+  onGoal?: (goals: number) => void;
+  onCollect?: (collected: number, total: number) => void;
+  onCarMove?: (x: number, z: number, yaw: number) => void;
+  onSettings?: (settings: PoolSettings) => void;
+};
+
+export class PortfolioPool {
+  scene = new THREE.Scene();
+  world = new CANNON.World();
+  camera: THREE.PerspectiveCamera;
+  renderer: THREE.WebGLRenderer;
+  composer: EffectComposer | null = null;
+  bloomPass: UnrealBloomPass | null = null;
+  loaderManager = new THREE.LoadingManager();
+  sound = new Sound();
+  callbacks: PoolCallbacks;
+  lowPower: boolean;
+
   hostCar: Car;
-  hostCarTypeIndex: number;
-  hostCarPosition: { x: number; y: number; z: number };
-  typingStatus: boolean = false;
-  carTypes = ["pickup", "sedan", "jeep", "supercar"];
-  groundSize: { x: number; y: number };
-  loaderManager: THREE.LoadingManager;
-  constructor(canvasRef: RefObject<HTMLCanvasElement | null>, socket?: any) {
-    this.hostCarPosition = { x: 0, y: 0, z: 0 };
-    this.socketId = socket?.id;
-    if (!canvasRef.current) {
-      throw Error("Canvas ref is not defined");
-    }
-    const manager = new THREE.LoadingManager();
+  hostCarTypeIndex = 0;
+  experienceBlocks: ExperienceBlock[];
+  catSection: CATSection;
+  playground: Playground;
+  collectibles: Collectibles;
+  skidMarks: SkidMarks;
+  dust: Dust;
+  sunLights: THREE.DirectionalLight[] = [];
+  moonLight: THREE.HemisphereLight;
+  groundSize = { x: GROUND_SIZE, y: GROUND_SIZE };
 
-    this.loaderManager = manager;
-    this.scene = new THREE.Scene();
+  settings: PoolSettings;
+  goals = 0;
+  forwardVelocity = 0;
+  rightVelocity = 0;
+  heldKeys: Record<string, boolean> = {};
+  nearbyExperience: string | null = null;
+  lastSpeed = -1;
+  lastMoveReport = 0;
+  loaded = false;
+  pixelRatio = 1;
+  perfFrames = 0;
+  perfTime = 0;
 
-    const light = new THREE.DirectionalLight(0xffffff, 0.9);
-    light.position.set(45, 75, 24);
-    light.castShadow = true;
-    light.shadow.mapSize.width = 2048;
-    light.shadow.mapSize.height = 2048;
-    light.shadow.camera.near = 0.5;
-    light.shadow.camera.far = 200;
-    let d = 250;
-    light.shadow.camera.left = -d;
-    light.shadow.camera.right = d;
-    light.shadow.camera.top = d;
-    light.shadow.camera.bottom = -d;
+  timer = new THREE.Timer();
+  frame = 0;
+  disposed = false;
 
-    const light2 = new THREE.DirectionalLight(0xffffff, 1);
-    light2.position.set(-35, 50, -23);
-    light2.castShadow = true;
-    light2.shadow.mapSize.width = 2048;
-    light2.shadow.mapSize.height = 2048;
-    light2.shadow.camera.near = 0.5;
-    light2.shadow.camera.far = 200;
-    light2.shadow.camera.left = -d;
-    light2.shadow.camera.right = d;
-    light2.shadow.camera.top = d;
-    light2.shadow.camera.bottom = -d;
+  carForward = new THREE.Vector3(0, 0, -1);
+  smoothForward = new THREE.Vector3(0, 0, -1);
+  chaseOffset = new THREE.Vector3();
+  chaseLookAtTarget = new THREE.Vector3();
+  smoothLookAt = new THREE.Vector3();
+  topDownTarget = new THREE.Vector3();
 
-    this.hostCarTypeIndex = 0;
-    this.scene.add(light);
-    this.scene.add(light2);
+  constructor(
+    canvas: HTMLCanvasElement,
+    { lowPower = false, callbacks = {} }: { lowPower?: boolean; callbacks?: PoolCallbacks } = {}
+  ) {
+    this.callbacks = callbacks;
+    this.lowPower = lowPower;
+    this.settings = {
+      chaseCam: false,
+      night: false,
+      muted: this.sound.muted,
+      carType: CAR_TYPES[0]
+    };
 
-    const camera = new THREE.PerspectiveCamera(
+    this.loaderManager.onProgress = (_url, loaded, total) =>
+      this.callbacks.onProgress?.(loaded / total);
+    this.loaderManager.onLoad = () => {
+      this.loaded = true;
+      if (!this.disposed) this.prewarm();
+      this.callbacks.onLoaded?.();
+    };
+
+    this.scene.background = new THREE.Color(BACKGROUND);
+
+    const shadowSize = lowPower ? 1024 : 2048;
+    const sunConfigs = lowPower
+      ? [{ intensity: 1.4, position: [45, 75, 24] }]
+      : [
+          { intensity: 0.9, position: [45, 75, 24] },
+          { intensity: 1, position: [-35, 50, -23] }
+        ];
+    sunConfigs.forEach(({ intensity, position }, index) => {
+      const light = new THREE.DirectionalLight(0xffffff, intensity);
+      light.position.set(position[0], position[1], position[2]);
+      light.userData.dayIntensity = intensity;
+      // Each shadow-casting light re-renders the whole scene, so only the key light casts.
+      light.castShadow = index === 0;
+      light.shadow.mapSize.set(shadowSize, shadowSize);
+      light.shadow.camera.near = 0.5;
+      light.shadow.camera.far = 200;
+      const d = 120;
+      light.shadow.camera.left = -d;
+      light.shadow.camera.right = d;
+      light.shadow.camera.top = d;
+      light.shadow.camera.bottom = -d;
+      this.scene.add(light);
+      this.sunLights.push(light);
+    });
+    this.moonLight = new THREE.HemisphereLight(0x8fa8ff, 0x0b0b12, 0);
+    this.scene.add(this.moonLight);
+
+    this.camera = new THREE.PerspectiveCamera(
       30,
       window.innerWidth / window.innerHeight,
       0.1,
       1000
     );
-    camera.position.set(1, 10, -10);
+    this.camera.position.set(1, 10, -10);
+    this.camera.up.set(0, 0, 1);
 
-    const renderer = new THREE.WebGLRenderer({
-      canvas: canvasRef.current,
-      antialias: true,
-      alpha: true
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: !lowPower,
+      powerPreference: "high-performance"
     });
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    this.pixelRatio = Math.min(window.devicePixelRatio, lowPower ? 1.25 : 1.5);
+    this.renderer.setPixelRatio(this.pixelRatio);
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFShadowMap;
-    document.body.appendChild(renderer.domElement);
-
-    const labelRenderer = new CSS2DRenderer();
-    labelRenderer.setSize(window.innerWidth, window.innerHeight);
-    labelRenderer.domElement.style.position = "absolute";
-    labelRenderer.domElement.style.top = "0px";
-    document.body.appendChild(labelRenderer.domElement);
-
-    this.world = new CANNON.World();
     this.world.gravity.set(0, -50, 0);
+    this.createGround();
 
-    const groundBodyMaterial = new CANNON.Material("groundMaterial");
-    groundBodyMaterial.friction = 0.6;
-    groundBodyMaterial.restitution = 0.6;
+    this.hostCar = this.spawnCar(SECTIONS[0].x, SECTIONS[0].z, SECTIONS[0].yaw);
 
-    //ground
-    this.groundSize = { x: 200, y: 200 };
-
-    const groundGeometry: THREE.PlaneGeometry = new THREE.PlaneGeometry(
-      this.groundSize.x,
-      this.groundSize.y
-    );
-    const getImage = (): THREE.MeshStandardMaterial => {
-      var loader = new THREE.TextureLoader();
-      var texture = loader.load("/images/Back.png");
-      var material = new THREE.MeshStandardMaterial({
-        map: texture,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 1
+    const treeCount = lowPower ? 12 : 25;
+    for (let i = 0; i < treeCount; i++) {
+      new Tree(this.scene, this.world, "normal", {
+        x: Math.random() * GROUND_SIZE - GROUND_SIZE / 2,
+        z: Math.random() * GROUND_SIZE - GROUND_SIZE / 2
       });
-      return material;
-    };
-    const imageMaterial = getImage();
-    const whiteMaterial = new THREE.MeshPhongMaterial({
-      color: 0x18181a
-    });
-    const groundMesh: THREE.Mesh = new THREE.Mesh(
-      groundGeometry,
-      whiteMaterial
+    }
+
+    this.experienceBlocks = EXPERIENCES.map(
+      (experience) =>
+        new ExperienceBlock(
+          this.scene,
+          this.world,
+          experience.position,
+          experience.size,
+          experience.image,
+          this.loaderManager
+        )
     );
-    groundMesh.rotateX(-Math.PI / 2);
-    groundMesh.position.x = 0;
-    groundMesh.position.y = 0;
-    groundMesh.position.z = 0;
-    groundMesh.receiveShadow = true;
-    this.scene.add(groundMesh);
-    const groundShape = new CANNON.Box(
-      new CANNON.Vec3(this.groundSize.x / 2, 1, this.groundSize.y / 2)
+    this.catSection = new CATSection(this.scene, this.world);
+    this.playground = new Playground(this.scene, this.world);
+    this.collectibles = new Collectibles(this.scene);
+    this.skidMarks = new SkidMarks(this.scene, lowPower ? 300 : 600);
+    this.dust = new Dust(this.scene, lowPower ? 40 : 80);
+
+    document.addEventListener("keydown", this.onKeyDown);
+    document.addEventListener("keyup", this.onKeyUp);
+    window.addEventListener("blur", this.onBlur);
+    window.addEventListener("resize", this.onResize);
+    this.timer.connect(document);
+
+    this.callbacks.onCollect?.(0, this.collectibles.total);
+    this.emitSettings();
+    this.animate();
+  }
+
+  private createGround() {
+    const groundMaterial = new CANNON.Material("groundMaterial");
+    groundMaterial.friction = 0.6;
+    groundMaterial.restitution = 0.6;
+    const groundBody = new CANNON.Body({ mass: 0, material: groundMaterial });
+    groundBody.addShape(
+      new CANNON.Box(new CANNON.Vec3(GROUND_SIZE / 2, 1, GROUND_SIZE / 2))
     );
-    const groundBody = new CANNON.Body({
-      mass: 0,
-      material: groundBodyMaterial
-    });
-    groundBody.addShape(groundShape);
     groundBody.position.set(0, -1, 0);
     this.world.addBody(groundBody);
 
-    const groundGeometry2: THREE.PlaneGeometry = new THREE.PlaneGeometry(
-      200,
-      200
+    const geometry = new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE);
+    const base = new THREE.Mesh(
+      geometry,
+      new THREE.MeshPhongMaterial({ color: BACKGROUND })
     );
+    base.rotateX(-Math.PI / 2);
+    base.receiveShadow = true;
+    this.scene.add(base);
 
-    // const groundMaterial = new THREE.MeshPhysicalMaterial({
-    //   metalness: 0,
-    //   roughness: 0.5,
-    //   reflectivity: 0.2,
-    //   clearcoat: 0.5,
-    //   clearcoatRoughness: 0.5,
-    //   color: 0xff0054
-    // });
-
-    const groundMesh2: THREE.Mesh = new THREE.Mesh(
-      groundGeometry2,
-      imageMaterial
+    const texture = new THREE.TextureLoader(this.loaderManager).load(
+      this.lowPower ? "/images/ground-2048.webp" : "/images/ground-4096.webp"
     );
-    groundMesh2.rotateX(-Math.PI / 2);
-    groundMesh2.rotateZ(Math.PI);
-    groundMesh2.position.x = 0;
-    groundMesh2.position.y = 0.1;
-    groundMesh2.position.z = 0;
-    groundMesh2.receiveShadow = true;
-    this.scene.add(groundMesh2);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    const markings = new THREE.Mesh(
+      geometry,
+      new THREE.MeshStandardMaterial({
+        map: texture,
+        transparent: true,
+        side: THREE.DoubleSide
+      })
+    );
+    markings.rotateX(-Math.PI / 2);
+    markings.rotateZ(Math.PI);
+    markings.position.y = 0.1;
+    markings.receiveShadow = true;
+    this.scene.add(markings);
+  }
 
-    let hostCar = new Car(
+  private spawnCar(x: number, z: number, yaw: number) {
+    const car = new Car(
       this.scene,
       this.world,
-      "host",
-      this.carTypes[this.hostCarTypeIndex],
+      CAR_TYPES[this.hostCarTypeIndex],
       this.loaderManager,
-      "unknown",
-      new THREE.Vector3(0, 0.5, 0)
+      new THREE.Vector3(x, 0.5, z),
+      yaw
     );
-    // hostCar.addChaseCam(chaseCam);
-    this.hostCar = hostCar;
+    car.setNight(this.settings.night);
+    car.carBody.addEventListener("collide", this.onCarCollide);
+    this.resetDriveState(x, z, yaw);
+    return car;
+  }
 
-    const treeArray: any[] = Array.apply(
-      { x: 0, y: 0 },
-      Array(
-        Math.floor(
-          (groundGeometry.parameters.height / 40) *
-            (groundGeometry.parameters.width / 40)
-        )
-      )
-    );
-    const treePositions = treeArray.map(() => {
-      const x: number =
-        Math.random() * groundGeometry.parameters.height -
-        groundGeometry.parameters.height / 2;
-      const z: number =
-        Math.random() * groundGeometry.parameters.width -
-        groundGeometry.parameters.width / 2;
-      return { x: x, z: z };
-    });
-    console.log(treePositions.length + " trees generated");
+  private resetDriveState(x: number, z: number, yaw: number) {
+    this.forwardVelocity = 0;
+    this.rightVelocity = 0;
+    this.skidMarks?.stop();
+    this.smoothForward.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+    this.smoothLookAt.set(x, 1, z).addScaledVector(this.smoothForward, 4);
+  }
 
-    const trees = treePositions.map(
-      (treePosition: { x: number; z: number }) =>
-        new Tree(this.scene, this.world, "normal", {
-          x: treePosition.x,
-          z: treePosition.z
-        })
-    );
+  private replaceCar(x: number, z: number, yaw: number) {
+    this.hostCar.carBody.removeEventListener("collide", this.onCarCollide);
+    this.hostCar.dispose();
+    this.hostCar = this.spawnCar(x, z, yaw);
+  }
 
-    const experienceBlocks = [
-      new ExperienceBlock(
-        this.scene,
-        this.world,
-        { x: 15, z: 35 },
-        { x: 24, y: 5, z: 16.2 },
-        "/images/experience/DovetailExperience.png",
-        this.loaderManager
-      ),
-      new ExperienceBlock(
-        this.scene,
-        this.world,
-        { x: -15, z: 40 },
-        { x: 24, y: 5, z: 16.2 },
-        "/images/experience/ProppsExperience.png",
-        this.loaderManager
-      ),
-      new ExperienceBlock(
-        this.scene,
-        this.world,
-        { x: 15, z: 57.7 },
-        { x: 24, y: 5, z: 19.2 },
-        "/images/experience/PlaygroundExperience.png",
-        this.loaderManager
-      ),
-      new ExperienceBlock(
-        this.scene,
-        this.world,
-        { x: -15, z: 65 },
-        { x: 24, y: 5, z: 20 },
-        "/images/experience/CoatesExperience.png",
-        this.loaderManager
-      ),
-      new ExperienceBlock(
-        this.scene,
-        this.world,
-        { x: 15, z: 80.8 },
-        { x: 24, y: 5, z: 20 },
-        "/images/experience/SplitWorksExperience.png",
-        this.loaderManager
-      ),
-      new ExperienceBlock(
-        this.scene,
-        this.world,
-        { x: -15, z: 87 },
-        { x: 24, y: 5, z: 17 },
-        "/images/experience/MooMooHereExperience.png",
-        this.loaderManager
-      )
-    ];
+  private moveCar(x: number, z: number, yaw: number) {
+    this.hostCar.teleport(new THREE.Vector3(x, 0.5, z), yaw);
+    this.resetDriveState(x, z, yaw);
+  }
 
-    const catSection = new CATSection(this.scene, this.world);
+  private carYaw() {
+    this.carForward.set(0, 0, -1).applyQuaternion(this.hostCar.car.quaternion);
+    return Math.atan2(-this.carForward.x, -this.carForward.z);
+  }
 
-    const playground = new Playground(this.scene, this.world);
+  private onCarCollide = (event: { contact: CANNON.ContactEquation }) => {
+    this.sound.impact(Math.abs(event.contact.getImpactVelocityAlongNormal()));
+  };
 
-    const keyMap: { [id: string]: boolean } = {};
-    const keyDownMap: { [id: string]: boolean } = {};
-    const onDocumentKey = (e: KeyboardEvent) => {
-      if (this.typingStatus !== true) keyMap[e.key] = e.type === "keydown";
-      if (this.typingStatus !== true) keyDownMap[e.key] = e.type === "keyup";
+  private normalizeKey(key: string) {
+    return key.length === 1 ? key.toLowerCase() : key;
+  }
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target && ["INPUT", "TEXTAREA"].includes(target.tagName)) return;
+    const key = this.normalizeKey(e.key);
+    if (key === "Tab") e.preventDefault();
+    this.unlockAudio();
+    this.heldKeys[key] = true;
+    if (e.repeat) return;
+
+    const section = SECTIONS.find((s) => s.key === key);
+    if (section) this.travelTo(section.id);
+    else if (key === "r") this.resetCar();
+    else if (key === "Tab") this.nextCar();
+    else if (key === "c") this.toggleCamera();
+    else if (key === "n") this.toggleNight();
+    else if (key === "m") this.toggleMute();
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.heldKeys[this.normalizeKey(e.key)] = false;
+  };
+
+  private onBlur = () => {
+    this.heldKeys = {};
+  };
+
+  private onResize = () => {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+    this.composer?.setSize(width, height);
+  };
+
+  private emitSettings() {
+    this.settings = {
+      ...this.settings,
+      carType: CAR_TYPES[this.hostCarTypeIndex]
     };
+    this.callbacks.onSettings?.(this.settings);
+  }
 
-    let forwardVelocity = 0;
-    let rightVelocity = 0;
+  unlockAudio() {
+    this.sound.unlock();
+  }
 
-    document.addEventListener("keydown", onDocumentKey, false);
-    document.addEventListener("keyup", onDocumentKey, false);
+  setVirtualKey(key: string, pressed: boolean) {
+    if (pressed) this.unlockAudio();
+    this.heldKeys[key] = pressed;
+  }
 
-    window.addEventListener("resize", onWindowResize, false);
-    function onWindowResize() {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-      labelRenderer.setSize(window.innerWidth, window.innerHeight);
-      render();
+  travelTo(id: SectionId) {
+    const section = SECTIONS.find((s) => s.id === id);
+    if (!section) return;
+    this.moveCar(section.x, section.z, section.yaw);
+    if (id === "projects") this.catSection.play();
+  }
+
+  resetCar() {
+    const { x, z } = this.hostCar.carBody.position;
+    this.moveCar(x, z, this.carYaw());
+  }
+
+  nextCar() {
+    this.hostCarTypeIndex = (this.hostCarTypeIndex + 1) % CAR_TYPES.length;
+    const { x, z } = this.hostCar.carBody.position;
+    this.replaceCar(x, z, this.carYaw());
+    this.emitSettings();
+  }
+
+  toggleCamera() {
+    this.settings.chaseCam = !this.settings.chaseCam;
+    this.camera.fov = this.settings.chaseCam ? 55 : 30;
+    this.camera.updateProjectionMatrix();
+    if (this.settings.chaseCam) {
+      const yaw = this.carYaw();
+      this.smoothForward.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+      this.smoothLookAt
+        .copy(this.hostCar.car.position)
+        .addScaledVector(this.smoothForward, 4);
+      this.smoothLookAt.y = 1;
     }
+    this.emitSettings();
+  }
 
-    // const stats = Stats();
-    // document.body.appendChild(stats.dom);
+  toggleNight() {
+    const night = !this.settings.night;
+    this.settings.night = night;
+    this.sunLights.forEach((light) => {
+      light.intensity = night ? 0.08 : light.userData.dayIntensity;
+    });
+    this.moonLight.intensity = night ? 0.6 : 0;
+    this.hostCar.setNight(night);
+    this.collectibles.setNight(night);
+    if (night && !this.lowPower && !this.composer) this.createComposer();
+    this.emitSettings();
+  }
 
-    // const gui = new GUI();
-    // const physicsFolder = gui.addFolder("addCarPhysics");
-    // physicsFolder.add(world.gravity, "x", -10.0, 10.0, 0.1);
-    // physicsFolder.add(world.gravity, "y", -20.0, 10.0, 0.1);
-    // physicsFolder.add(world.gravity, "z", -10.0, 10.0, 0.1);
-    // physicsFolder.open();
+  toggleMute() {
+    this.settings.muted = !this.settings.muted;
+    this.sound.setMuted(this.settings.muted);
+    this.emitSettings();
+  }
 
-    const timer = new THREE.Timer();
-    let delta;
-
-    // const cannonDebugRenderer = new CannonDebugRenderer(this.scene, this.world);
-
-    const v = new THREE.Vector3();
-    const carForward = new THREE.Vector3(0, 0, -1);
-    const smoothForward = new THREE.Vector3(0, 0, -1);
-    const chaseOffset = new THREE.Vector3();
-    const chaseLookAtTarget = new THREE.Vector3();
-    const smoothLookAt = new THREE.Vector3();
-    let chaseCam = false;
-    let thrusting = false;
-    let turning = false;
-
-    const animate = () => {
-      requestAnimationFrame(animate);
-
-      // helper.update();
-
-      timer.update();
-      delta = Math.min(timer.getDelta(), 0.1);
-      this.world.step(delta);
-
-      // cannonDebugRenderer.update();
-
-      // Copy coordinates from Cannon to Three.js
-      hostCar.updateCarPosition();
-
-      // ramp.updateRampPosition();
-      playground.updateBallPosition();
-      experienceBlocks.forEach((block: ExperienceBlock) =>
-        block.updatePosition()
-      );
-
-      if (
-        Math.abs(this.hostCarPosition.x - hostCar.carBody.position.x) >= 0.1 ||
-        Math.abs(this.hostCarPosition.z - hostCar.carBody.position.z) >= 0.1
-      ) {
-        socket?.emit("car-position-change", {
-          id: socket?.id,
-          position: hostCar.carBody.position,
-          quaternion: hostCar.carBody.quaternion,
-          wheelPosition: {
-            LF: hostCar.wheelLFMesh.position,
-            RF: hostCar.wheelRFMesh.position,
-            LB: hostCar.wheelLBMesh.position,
-            RB: hostCar.wheelRBMesh.position
-          },
-          wheelRotation: {
-            LF: hostCar.wheelLFMesh.quaternion,
-            RF: hostCar.wheelRFMesh.quaternion,
-            LB: hostCar.wheelLBMesh.quaternion,
-            RB: hostCar.wheelRBMesh.quaternion
-          },
-          carType: this.carTypes[this.hostCarTypeIndex]
+  // Upload textures, compile shaders and build the bloom pipeline behind the
+  // loading screen so the first look around or first night toggle doesn't hitch.
+  private prewarm() {
+    this.scene.traverse((object) => {
+      const materials = (object as THREE.Mesh).material;
+      if (!materials) return;
+      (Array.isArray(materials) ? materials : [materials]).forEach((material) => {
+        Object.values(material).forEach((value) => {
+          if (value instanceof THREE.Texture) this.renderer.initTexture(value);
         });
-        this.hostCarPosition = { ...hostCar.carBody.position };
-      }
-
-      thrusting = false;
-      turning = false;
-
-      const getPerformance = (type: string) => {
-        switch (type) {
-          case "pickup":
-            return { maxVelocity: 60, turning: 0.25 };
-          case "sedan":
-            return { maxVelocity: 80, turning: 0.2 };
-          case "jeep":
-            return { maxVelocity: 50, turning: 0.35 };
-          case "supercar":
-            return { maxVelocity: 115, turning: 0.12 };
-          default:
-            return { maxVelocity: 60, turning: 0.2 };
-        }
-      };
-      const playVideos = () => {
-        if (catSection.textureVid[0].paused) catSection.play();
-      };
-      if (keyMap["w"] || keyMap["ArrowUp"]) {
-        playVideos();
-        if (forwardVelocity < 0) forwardVelocity = 0;
-        if (
-          forwardVelocity < getPerformance(hostCar.carType).maxVelocity &&
-          forwardVelocity >= 0
-        )
-          forwardVelocity += 0.5;
-        thrusting = true;
-      }
-      if (keyMap["s"] || keyMap["ArrowDown"]) {
-        playVideos();
-        if (forwardVelocity > 0) forwardVelocity = 0;
-        if (forwardVelocity > -40.0 && forwardVelocity <= 0)
-          forwardVelocity -= 0.5;
-        thrusting = true;
-      }
-      if (keyMap["a"] || keyMap["ArrowLeft"]) {
-        playVideos();
-        if (rightVelocity > -getPerformance(hostCar.carType).turning)
-          rightVelocity -= 0.03;
-        turning = true;
-      }
-      if (keyMap["d"] || keyMap["ArrowRight"]) {
-        playVideos();
-        if (rightVelocity < getPerformance(hostCar.carType).turning)
-          rightVelocity += 0.03;
-        turning = true;
-      }
-      if (keyMap[" "]) {
-        if (forwardVelocity > 0) {
-          forwardVelocity -= 1;
-        }
-        if (forwardVelocity < 0) {
-          forwardVelocity += 1;
-        }
-      }
-      if (keyDownMap["r"]) {
-        hostCar.removeCar();
-        hostCar = new Car(
-          this.scene,
-          this.world,
-          "host",
-          this.carTypes[this.hostCarTypeIndex],
-          this.loaderManager,
-          "unknown",
-          new THREE.Vector3(0, 0.5, 0)
-        );
-        if (!chaseCam) {
-          camera.position.set(0, 100, -1);
-        }
-        forwardVelocity = 0;
-        rightVelocity = 0;
-        keyDownMap["r"] = false;
-      }
-
-      if (keyDownMap["c"] || keyDownMap["C"]) {
-        chaseCam = !chaseCam;
-        camera.fov = chaseCam ? 55 : 30;
-        camera.updateProjectionMatrix();
-        if (chaseCam) {
-          carForward.set(0, 0, -1).applyQuaternion(hostCar.car.quaternion);
-          carForward.y = 0;
-          if (carForward.lengthSq() > 0.0001) {
-            smoothForward.copy(carForward.normalize());
-          }
-          smoothLookAt
-            .copy(hostCar.car.position)
-            .addScaledVector(smoothForward, 4);
-          smoothLookAt.y = 1;
-        }
-        keyDownMap["c"] = false;
-        keyDownMap["C"] = false;
-      }
-
-      if (keyDownMap["Tab"]) {
-        hostCar.removeCar();
-        this.hostCarTypeIndex =
-          this.hostCarTypeIndex >= this.carTypes.length - 1
-            ? 0
-            : this.hostCarTypeIndex + 1;
-        hostCar = new Car(
-          this.scene,
-          this.world,
-          "host",
-          this.carTypes[this.hostCarTypeIndex],
-          this.loaderManager,
-          "unknown",
-          new THREE.Vector3(0, 0.5, 0)
-        );
-        forwardVelocity = 0;
-        rightVelocity = 0;
-        if (!chaseCam) {
-          camera.position.lerpVectors(new THREE.Vector3(0, 100, 0), v, 0.02);
-        }
-        keyDownMap["Tab"] = false;
-      }
-
-      if (!thrusting) {
-        //not going forward or backwards so gradually slow down
-        if (forwardVelocity > 0) {
-          forwardVelocity -= 0.5;
-        }
-        if (forwardVelocity < 0) {
-          forwardVelocity += 0.25;
-        }
-      }
-      if (!turning) {
-        // Ease back to centre instead of snapping straight to 0
-        if (rightVelocity > 0.03) {
-          rightVelocity -= 0.03;
-        } else if (rightVelocity < -0.03) {
-          rightVelocity += 0.03;
-        } else {
-          rightVelocity = 0;
-        }
-      }
-
-      if (
-        hostCar.constraintLB &&
-        hostCar.constraintRB &&
-        hostCar.constraintLF &&
-        hostCar.constraintRF
-      ) {
-        hostCar.constraintLB.setMotorSpeed(forwardVelocity);
-        hostCar.constraintRB.setMotorSpeed(forwardVelocity);
-        hostCar.constraintLF.axisA.z = rightVelocity;
-        hostCar.constraintRF.axisA.z = rightVelocity;
-      }
-
-      if (chaseCam) {
-        carForward.set(0, 0, -1).applyQuaternion(hostCar.car.quaternion);
-        carForward.y = 0;
-        if (carForward.lengthSq() > 0.0001) {
-          carForward.normalize();
-          smoothForward.lerp(carForward, 0.08).normalize();
-        }
-
-        const dampedY = (hostCar.car.position.y - 0.5) * 0.2;
-        chaseOffset
-          .set(hostCar.car.position.x, 5 + dampedY, hostCar.car.position.z)
-          .addScaledVector(smoothForward, -10);
-
-        chaseLookAtTarget
-          .set(hostCar.car.position.x, 1 + dampedY, hostCar.car.position.z)
-          .addScaledVector(smoothForward, 4);
-
-        camera.up.set(0, 1, 0);
-        camera.position.lerp(chaseOffset, 0.07);
-        smoothLookAt.lerp(chaseLookAtTarget, 0.12);
-        camera.lookAt(smoothLookAt);
-      } else {
-        camera.up.set(0, 0, 1);
-        camera.lookAt(hostCar.car.position);
-
-        hostCar.car.getWorldPosition(v);
-        v.y = 100;
-        camera.position.lerpVectors(camera.position, v, 0.02);
-      }
-
-      render();
-      // controls.update();
-      // composer.render();
-      // stats.update();
-    };
-
-    const render = () => {
-      renderer.render(this.scene, camera);
-      ``;
-      labelRenderer.render(this.scene, camera);
-    };
-
-    animate();
-  }
-
-  updateTypingStatus(typingStatus: boolean) {
-    this.typingStatus = typingStatus;
-  }
-
-  addCar(id: string, carType: string) {
-    console.log("addCar");
-    const newRemoteCar = new Car(
-      this.scene,
-      this.world,
-      "remote",
-      carType,
-      this.loaderManager,
-      "unknown"
-    );
-    this.activeCars.push({
-      id: id,
-      carObj: newRemoteCar,
-      body: newRemoteCar.carBody
+      });
     });
-    return { remoteCarObj: newRemoteCar, body: newRemoteCar.carBody };
-  }
-
-  removeCar(id: string) {
-    console.log("car disconnected");
-    this.activeCars.forEach((car: any, index: number) => {
-      if (car.id === id) {
-        car.carObj.removeCar();
-        this.activeCars.splice(index, 1);
-      }
-    });
-  }
-
-  addMessage(msg: { message: string; id: string }) {
-    if (msg.id === this.socketId) {
-      this.hostCar.addMessage(msg.message);
-    } else {
-      const activeCarIndex = this.activeCars.findIndex(
-        (activeCar) => activeCar.id === msg.id
-      );
-      if (activeCarIndex !== -1) {
-        this.activeCars[activeCarIndex].carObj.addMessage(msg.message);
-      }
+    this.renderer.compile(this.scene, this.camera);
+    if (!this.lowPower) {
+      this.createComposer();
+      this.composer?.render();
     }
   }
 
-  updateCarsPosition(cars: remoteCarInfo[]) {
-    const otherCars = cars.filter(
-      (car: { id: string }) => car.id !== this.socketId
-    );
-    otherCars.forEach((car: remoteCarInfo) => {
-      const activeCarIndex = this.activeCars.findIndex(
-        (activeCar) => activeCar.id === car.id
-      );
-      if (activeCarIndex !== -1) {
-        if (this.activeCars[activeCarIndex].carObj.carType != car.carType) {
-          this.removeCar(car.id);
-          const newCar = this.addCar(car.id, car.carType);
-          newCar.remoteCarObj.updateCarPosition(
-            new THREE.Vector3(car.position.x, car.position.y, car.position.z),
-            new THREE.Quaternion(
-              car.quaternion.x,
-              car.quaternion.y,
-              car.quaternion.z,
-              car.quaternion.w
-            ),
-            {
-              LF: car.wheelPosition.LF,
-              RF: car.wheelPosition.RF,
-              LB: car.wheelPosition.LB,
-              RB: car.wheelPosition.RB
-            },
-            {
-              LF: car.wheelRotation.LF,
-              RF: car.wheelRotation.RF,
-              LB: car.wheelRotation.LB,
-              RB: car.wheelRotation.RB
-            }
-          );
-        } else {
-          this.activeCars[activeCarIndex].carObj.updateCarPosition(
-            car.position,
-            car.quaternion,
-            car.wheelPosition,
-            car.wheelRotation
-          );
-        }
-      } else {
-        const newCar = this.addCar(car.id, car.carType);
-        newCar.remoteCarObj.updateCarPosition(
-          new THREE.Vector3(car.position.x, car.position.y, car.position.z),
-          new THREE.Quaternion(
-            car.quaternion.x,
-            car.quaternion.y,
-            car.quaternion.z,
-            car.quaternion.w
-          ),
-          {
-            LF: car.wheelPosition.LF,
-            RF: car.wheelPosition.RF,
-            LB: car.wheelPosition.LB,
-            RB: car.wheelPosition.RB
-          },
-          {
-            LF: car.wheelRotation.LF,
-            RF: car.wheelRotation.RF,
-            LB: car.wheelRotation.LB,
-            RB: car.wheelRotation.RB
-          }
+  private createComposer() {
+    const size = new THREE.Vector2(window.innerWidth, window.innerHeight);
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(size, 0.8, 0.5, 0.8);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+  }
+
+  private drive(delta: number) {
+    const keys = this.heldKeys;
+    const { maxVelocity, turning } = this.hostCar.spec;
+    // Tuned per 60fps frame; scale so 120Hz screens drive the same.
+    const f = delta * 60;
+    let thrusting = false;
+    let steering = false;
+
+    const up = keys["w"] || keys["ArrowUp"];
+    const down = keys["s"] || keys["ArrowDown"];
+    const left = keys["a"] || keys["ArrowLeft"];
+    const right = keys["d"] || keys["ArrowRight"];
+
+    if (up || down || left || right) this.catSection.play();
+
+    if (up) {
+      if (this.forwardVelocity < 0) this.forwardVelocity = 0;
+      if (this.forwardVelocity < maxVelocity)
+        this.forwardVelocity = Math.min(
+          this.forwardVelocity + 0.5 * f,
+          maxVelocity
         );
+      thrusting = true;
+    }
+    if (down) {
+      if (this.forwardVelocity > 0) this.forwardVelocity = 0;
+      if (this.forwardVelocity > -40)
+        this.forwardVelocity = Math.max(this.forwardVelocity - 0.5 * f, -40);
+      thrusting = true;
+    }
+    if (left && this.rightVelocity > -turning) {
+      this.rightVelocity -= 0.03 * f;
+      steering = true;
+    } else if (left) steering = true;
+    if (right && this.rightVelocity < turning) {
+      this.rightVelocity += 0.03 * f;
+      steering = true;
+    } else if (right) steering = true;
+
+    if (keys[" "]) {
+      const brake = 1 * f;
+      this.forwardVelocity =
+        Math.abs(this.forwardVelocity) <= brake
+          ? 0
+          : this.forwardVelocity - Math.sign(this.forwardVelocity) * brake;
+    }
+
+    if (!thrusting) {
+      if (this.forwardVelocity > 0)
+        this.forwardVelocity = Math.max(this.forwardVelocity - 0.5 * f, 0);
+      if (this.forwardVelocity < 0)
+        this.forwardVelocity = Math.min(this.forwardVelocity + 0.25 * f, 0);
+    }
+    if (!steering) {
+      const ease = 0.03 * f;
+      this.rightVelocity =
+        Math.abs(this.rightVelocity) <= ease
+          ? 0
+          : this.rightVelocity - Math.sign(this.rightVelocity) * ease;
+    }
+    this.rightVelocity = THREE.MathUtils.clamp(
+      this.rightVelocity,
+      -turning,
+      turning
+    );
+
+    this.hostCar.drive(this.forwardVelocity, this.rightVelocity);
+    this.sound.setEngine(this.forwardVelocity / maxVelocity, thrusting);
+
+    const speed = this.hostCar.speed;
+    const skidding =
+      speed > 7 &&
+      (Math.abs(this.rightVelocity) > turning * 0.7 ||
+        (down && this.forwardVelocity <= 0 && this.forwardSpeed() > 5));
+    const rearWheels = [
+      this.hostCar.wheelMeshes.LB.position,
+      this.hostCar.wheelMeshes.RB.position
+    ];
+    if (skidding) this.skidMarks.add(rearWheels);
+    else this.skidMarks.stop();
+    if (skidding || (up && speed > 1 && speed < 7 && Math.random() < 0.5)) {
+      rearWheels.forEach((wheel) => this.dust.emit(wheel));
+    }
+  }
+
+  private forwardSpeed() {
+    this.carForward.set(0, 0, -1).applyQuaternion(this.hostCar.car.quaternion);
+    const v = this.hostCar.carBody.velocity;
+    return v.x * this.carForward.x + v.z * this.carForward.z;
+  }
+
+  private updateCamera() {
+    const car = this.hostCar.car;
+    if (this.settings.chaseCam) {
+      this.carForward.set(0, 0, -1).applyQuaternion(car.quaternion);
+      this.carForward.y = 0;
+      if (this.carForward.lengthSq() > 0.0001) {
+        this.carForward.normalize();
+        this.smoothForward.lerp(this.carForward, 0.08).normalize();
+      }
+      const dampedY = (car.position.y - 0.5) * 0.2;
+      this.chaseOffset
+        .set(car.position.x, 5 + dampedY, car.position.z)
+        .addScaledVector(this.smoothForward, -10);
+      this.chaseLookAtTarget
+        .set(car.position.x, 1 + dampedY, car.position.z)
+        .addScaledVector(this.smoothForward, 4);
+      this.camera.up.set(0, 1, 0);
+      this.camera.position.lerp(this.chaseOffset, 0.07);
+      this.smoothLookAt.lerp(this.chaseLookAtTarget, 0.12);
+      this.camera.lookAt(this.smoothLookAt);
+    } else {
+      this.camera.up.set(0, 0, 1);
+      this.camera.lookAt(car.position);
+      this.topDownTarget.copy(car.position);
+      this.topDownTarget.y = 100 / Math.sqrt(Math.min(this.camera.aspect, 1));
+      this.camera.position.lerp(this.topDownTarget, 0.02);
+    }
+  }
+
+  private updateNearbyExperience() {
+    const car = this.hostCar.carBody.position;
+    let nearest: string | null = null;
+    let nearestDistance = Infinity;
+    EXPERIENCES.forEach((experience, i) => {
+      const block = this.experienceBlocks[i].blockGroup.position;
+      const dx = Math.abs(car.x - block.x);
+      const dz = Math.abs(car.z - block.z);
+      if (dx < experience.size.x / 2 + 5 && dz < experience.size.z / 2 + 5) {
+        const distance = dx * dx + dz * dz;
+        if (distance < nearestDistance) {
+          nearestDistance = distance;
+          nearest = experience.id;
+        }
       }
     });
+    if (nearest !== this.nearbyExperience) {
+      this.nearbyExperience = nearest;
+      this.callbacks.onNearbyExperience?.(nearest);
+    }
+  }
+
+  private animate = (timestamp?: number) => {
+    if (this.disposed) return;
+    this.frame = requestAnimationFrame(this.animate);
+
+    this.timer.update(timestamp);
+    const delta = Math.min(this.timer.getDelta(), 0.1);
+    this.adaptResolution(delta);
+    this.world.step(1 / 60, delta, 5);
+
+    this.hostCar.update();
+    if (this.playground.updateBallPosition()) this.scoreGoal();
+    this.experienceBlocks.forEach((block) => block.updatePosition());
+
+    this.drive(delta);
+    this.dust.update(delta);
+
+    if (
+      this.collectibles.update(this.timer.getElapsed(), this.hostCar.car.position)
+    ) {
+      this.sound.collect();
+      this.callbacks.onCollect?.(
+        this.collectibles.collectedCount,
+        this.collectibles.total
+      );
+    }
+
+    this.updateNearbyExperience();
+    this.updateCamera();
+    this.reportTelemetry(timestamp ?? 0);
+
+    if (this.settings.night && this.composer) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
+  };
+
+  private adaptResolution(delta: number) {
+    if (!this.loaded || document.hidden || delta >= 0.1) return;
+    this.perfFrames += 1;
+    this.perfTime += delta;
+    if (this.perfTime < 2) return;
+    const fps = this.perfFrames / this.perfTime;
+    this.perfFrames = 0;
+    this.perfTime = 0;
+    if (fps < 50 && this.pixelRatio > 1) {
+      this.pixelRatio = Math.max(1, this.pixelRatio - 0.25);
+      this.renderer.setPixelRatio(this.pixelRatio);
+      this.composer?.setPixelRatio(this.pixelRatio);
+    }
+  }
+
+  private scoreGoal() {
+    this.goals += 1;
+    this.sound.goal();
+    this.callbacks.onGoal?.(this.goals);
+  }
+
+  private reportTelemetry(now: number) {
+    if (now - this.lastMoveReport > 100) {
+      this.lastMoveReport = now;
+      const kmh = Math.round(this.hostCar.speed * KMH_PER_MS);
+      if (kmh !== this.lastSpeed) {
+        this.lastSpeed = kmh;
+        this.callbacks.onSpeed?.(kmh);
+      }
+      const { x, z } = this.hostCar.carBody.position;
+      this.callbacks.onCarMove?.(x, z, this.carYaw());
+    }
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.callbacks = {};
+    cancelAnimationFrame(this.frame);
+    document.removeEventListener("keydown", this.onKeyDown);
+    document.removeEventListener("keyup", this.onKeyUp);
+    window.removeEventListener("blur", this.onBlur);
+    window.removeEventListener("resize", this.onResize);
+    this.timer.dispose();
+    this.hostCar.dispose();
+    this.catSection.dispose();
+    this.sound.dispose();
+    this.scene.traverse((child) => {
+      if (child instanceof THREE.Light) child.dispose();
+    });
+    disposeObject(this.scene);
+    this.composer?.dispose();
+    this.renderer.dispose();
   }
 }

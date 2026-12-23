@@ -1,174 +1,136 @@
-import React, { useEffect, useRef, useState } from "react";
-import { CarPool } from "../../utils/Carpool";
-import { PortFolioPool } from "../../utils/PortfolioPool";
-import { GamePool } from "../../utils/GamePool";
-// import io from "socket.io-client";
-
-import styles from "./Canvas.module.css";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { PoolSettings, PortfolioPool } from "../../utils/PortfolioPool";
+import { EXPERIENCES, SectionId } from "../../utils/portfolioData";
+import LoadingScreen from "../LoadingScreen/LoadingScreen";
+import Hud from "../Hud/Hud";
+import ExperienceCard from "../ExperienceCard/ExperienceCard";
+import TouchControls from "../TouchControls/TouchControls";
 import MiniMap from "../MiniMap/MiniMap";
+import Instruction from "../Instruction/Instruction";
 import Logo from "../Logo/Logo";
+import styles from "./Canvas.module.css";
 
-// let socket: any;
+const detectTouch = () =>
+  window.matchMedia("(pointer: coarse)").matches ||
+  window.matchMedia("(max-width: 768px)").matches;
 
-const Canvas = ({ mode }: { mode: string }) => {
+const Canvas = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const poolRef = useRef<PortfolioPool | null>(null);
 
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [touch, setTouch] = useState<boolean | null>(null);
+  const [progress, setProgress] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [started, setStarted] = useState(false);
+  const [speed, setSpeed] = useState(0);
+  const [nearby, setNearby] = useState<string | null>(null);
+  const [goals, setGoals] = useState(0);
+  const [collected, setCollected] = useState({ count: 0, total: 0 });
+  const [car, setCar] = useState({ x: 0, z: 0, yaw: 0 });
+  const [settings, setSettings] = useState<PoolSettings | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
-  const [typingMessage, setTyping] = useState(false);
-
-  const [carpool, setCarpool] = useState<CarPool | PortFolioPool>();
-
-  const [carPositions, setCarPositions] = useState<any[]>();
-
-  const [loading, setLoading] = useState<boolean>(true);
-
-  const [score, setScore] = useState<number[]>([0, 0]);
-
-  // const socketInitializer = async (canvasRef: any): Promise<void> => {
-  //   await fetch("/api/socket");
-  //   socket = io();
-
-  //   socket.on("connect", () => {
-  //     console.log("connected", socket.id);
-  //     if (mode === "portfolio") {
-  //       setCarpool(new PortFolioPool(canvasRef, socket));
-  //     }
-  //   });
-  // };
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+  }, []);
 
   useEffect(() => {
-    if (mode === "portfolio") {
-      setCarpool(new PortFolioPool(canvasRef));
-    }
-    // socketInitializer(canvasRef);
-  }, [mode]);
+    if (!toast) return;
+    const timeout = setTimeout(() => setToast(null), 1800);
+    return () => clearTimeout(timeout);
+  }, [toast]);
 
   useEffect(() => {
-    const manager = carpool?.loaderManager;
-    if (manager) {
-      manager.onStart = function (url, itemsLoaded, itemsTotal) {
-        console.log(
-          "Started loading file: " +
-            url +
-            ".\nLoaded " +
-            itemsLoaded +
-            " of " +
-            itemsTotal +
-            " files."
-        );
-      };
-
-      manager.onLoad = function () {
-        console.log("Loading complete!");
-        setLoading(false);
-      };
-
-      manager.onProgress = function (url, itemsLoaded, itemsTotal) {
-        console.log(
-          "Loading file: " +
-            url +
-            ".\nLoaded " +
-            itemsLoaded +
-            " of " +
-            itemsTotal +
-            " files."
-        );
-      };
-
-      manager.onError = function (url) {
-        console.log("There was an error loading " + url);
-      };
-    }
-  }, [carpool]);
-
-  // useEffect(() => {
-  //   if (socket) {
-  //     socket.on("car-connected", (id: any) => {
-  //       console.log("connected", id);
-  //       // if (carpool) carpool.addCar(id, "pickup");
-  //     });
-
-  //     socket.on("car-disconnect", (id: any) => {
-  //       console.log("disconnect", id);
-  //       const newCarPositions = carPositions?.filter((car) => car.id !== id);
-  //       if (carpool) carpool.removeCar(id);
-  //       setCarPositions(newCarPositions);
-  //     });
-
-  //     socket.on("cars-position", (cars: remoteCarInfo[]) => {
-  //       if (carpool) carpool.updateCarsPosition(cars);
-  //       setCarPositions(cars);
-  //     });
-
-  //     socket.on("new-message", (message: any) => {
-  //       console.log("new-message", message);
-  //       if (carpool) carpool.addMessage(message);
-  //     });
-  //   }
-  // }, [carpool, socket, carPositions]);
-
-  useEffect(() => {
-    if (carpool) carpool.updateTypingStatus(typingMessage);
-    const keyboardHandler = (event: KeyboardEvent) => {
-      if (event.keyCode === 13 || event.key === "Enter") {
-        if (typingMessage === false) {
-          setTyping(true);
-          inputRef.current?.focus({ preventScroll: true });
-        } else {
-          setTyping(false);
-        }
+    if (!canvasRef.current) return;
+    const isTouch = detectTouch();
+    setTouch(isTouch);
+    const pool = new PortfolioPool(canvasRef.current, {
+      lowPower: isTouch,
+      callbacks: {
+        onProgress: setProgress,
+        onLoaded: () => setLoaded(true),
+        onSpeed: setSpeed,
+        onNearbyExperience: setNearby,
+        onGoal: (count) => {
+          setGoals(count);
+          showToast("GOAL! ⚽");
+        },
+        onCollect: (count, total) => {
+          setCollected({ count, total });
+          if (count === 0) return;
+          showToast(
+            count === total
+              ? "You found every gem! 🏆"
+              : `Gem ${count} of ${total} found 💎`
+          );
+        },
+        onCarMove: (x, z, yaw) => setCar({ x, z, yaw }),
+        onSettings: setSettings
       }
-    };
-    const keydownHandler = (event: KeyboardEvent) => {
-      if (event.keyCode === 9 || event.key === "Tab") {
-        event.preventDefault();
-      }
-    };
-
-    window.addEventListener("keyup", keyboardHandler);
-    window.addEventListener("keydown", keydownHandler);
+    });
+    poolRef.current = pool;
     return () => {
-      window.removeEventListener("keyup", keyboardHandler);
-      window.removeEventListener("keydown", keydownHandler);
+      pool.dispose();
+      poolRef.current = null;
     };
-  }, [typingMessage, carpool]);
+  }, [showToast]);
+
+  const start = useCallback(() => {
+    poolRef.current?.unlockAudio();
+    setStarted(true);
+  }, []);
+
+  const travel = useCallback((id: SectionId) => {
+    poolRef.current?.travelTo(id);
+  }, []);
+
+  const experience = EXPERIENCES.find((e) => e.id === nearby) ?? null;
+  const compact = touch === true;
 
   return (
     <div className={styles.canvasWrapper}>
-      <div
-        className={`${styles.loading} ${!loading && styles.loadingClose}`}
-      ></div>
       <canvas ref={canvasRef} />
-      {/* {mode === "portfolio" && (
-        <MiniMap
-          carPositions={carPositions}
-          groundSize={carpool?.groundSize}
-          // socketId={socket?.id}
-        />
-      )} */}
-      <Logo />
-      {mode !== "portfolio" && (
-        <div className={styles.scoreboard}>
-          <div>{score[0]}</div>:<div>{score[1]}</div>
-        </div>
+      <LoadingScreen
+        progress={progress}
+        loaded={loaded}
+        started={started}
+        touch={compact}
+        onStart={start}
+      />
+      {started && settings && (
+        <>
+          {!compact && <MiniMap car={car} onTravel={travel} />}
+          {!compact && <Instruction />}
+          <Hud
+            speed={speed}
+            collected={collected.count}
+            total={collected.total}
+            goals={goals}
+            settings={settings}
+            compact={compact}
+            onTravel={travel}
+            onToggleCamera={() => poolRef.current?.toggleCamera()}
+            onToggleNight={() => poolRef.current?.toggleNight()}
+            onToggleMute={() => poolRef.current?.toggleMute()}
+            onNextCar={() => poolRef.current?.nextCar()}
+          />
+          <ExperienceCard experience={experience} compact={compact} />
+          {compact && (
+            <TouchControls
+              onKey={(key, pressed) =>
+                poolRef.current?.setVirtualKey(key, pressed)
+              }
+            />
+          )}
+          <div
+            className={`${styles.toast} ${toast ? styles.toastVisible : ""}`}
+            role='status'
+          >
+            {toast}
+          </div>
+          {!compact && <Logo />}
+        </>
       )}
-      <form
-        className={`${styles.form} ${typingMessage && styles.formTyping}`}
-        onSubmit={(e: React.SyntheticEvent) => {
-          e.preventDefault();
-          const target = e.target as typeof e.target & {
-            message: { value: string };
-          };
-          const message = target.message.value;
-          // if (message.length > 0)
-          //   socket.emit("message", { message: message, id: socket.id });
-          target.message.value = "";
-          inputRef.current?.blur();
-        }}
-      >
-        <input type='text' id='message' name='message' ref={inputRef} />
-      </form>
     </div>
   );
 };

@@ -40,7 +40,7 @@ export class Tree {
     const treeMidGeometry: THREE.SphereGeometry = new THREE.SphereGeometry(
       0.6,
       6,
-      68
+      6
     );
     const treeMidGeometryMesh: THREE.Mesh = new THREE.Mesh(
       treeMidGeometry,

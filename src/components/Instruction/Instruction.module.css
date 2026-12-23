@@ -36,21 +36,26 @@
 .row div:first-child {
   border: 1px solid #fff;
   justify-content: center;
+  gap: 6px;
   border-radius: 6px;
   margin-right: 12px;
   padding: 6px;
+  font-size: 11px;
 }
 
 .close {
   position: absolute;
   top: 8px;
   right: 8px;
+  z-index: 1;
   height: 24px;
   width: 24px;
+  border: none;
   border-radius: 100%;
   display: flex;
   justify-content: center;
   align-items: center;
   background-color: #18181a;
+  color: #fff;
   cursor: pointer;
 }

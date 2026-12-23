@@ -6,11 +6,11 @@ export class CATSection {
   scene: THREE.Scene;
   world: CANNON.World;
   textureVid: HTMLVideoElement[];
+  playing = false;
   constructor(scene: THREE.Scene, world: CANNON.World) {
     this.scene = scene;
     this.world = world;
     this.textureVid = [];
-    // Create video and play
     const sample1Video = new Phone(
       "videos/sample1.mp4",
       this.scene,
@@ -38,8 +38,20 @@ export class CATSection {
   }
 
   play() {
+    if (this.playing) return;
+    this.playing = true;
     this.textureVid.forEach((video) => {
-      video.play();
+      video.play().catch(() => {
+        this.playing = false;
+      });
+    });
+  }
+
+  dispose() {
+    this.textureVid.forEach((video) => {
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
     });
   }
 }

@@ -37,12 +37,6 @@ export class Playground {
 
     this.light = new THREE.SpotLight(0xffffff, 0.2);
     this.light.position.set(this.ball.position.x, 20, this.ball.position.z);
-    this.light.castShadow = true;
-    this.light.shadow.mapSize.width = 512;
-    this.light.shadow.mapSize.height = 512;
-    this.light.shadow.camera.near = 0.5;
-    this.light.shadow.camera.far = 21;
-    this.light.shadow.camera.fov = 20;
     this.light.penumbra = 0.3;
     this.light.target = this.ball;
     this.scene.add(this.light);
@@ -160,28 +154,27 @@ export class Playground {
     }
   };
 
+  // Goal mouths span x -76.5..-60.6 with goal lines at z -12.7 and z 84.7.
+  checkGoal(position: { x: number; z: number }) {
+    const inMouth = position.x < -60.6 && position.x > -76.5;
+    if (!inMouth) return false;
+    return position.z < -12.7 - 0.6 || position.z > 84.7 + 0.6;
+  }
+
+  // Returns true when the ball crossed a goal line this frame.
   updateBallPosition() {
-    const outOfBound = this.checkOutOfPitch({
+    const position = {
       x: this.ballBody.position.x,
       z: this.ballBody.position.z
-    });
+    };
+    const goal = this.checkGoal(position);
+    const outOfBound = goal || this.checkOutOfPitch(position);
     if (!outOfBound) {
-      this.ball.position.set(
-        this.ballBody.position.x,
-        this.ballBody.position.y,
-        this.ballBody.position.z
-      );
-      this.light.position.set(
-        this.ballBody.position.x,
-        20,
-        this.ballBody.position.z
-      );
-      this.ball.quaternion.set(
-        this.ballBody.quaternion.x,
-        this.ballBody.quaternion.y,
-        this.ballBody.quaternion.z,
-        this.ballBody.quaternion.w
-      );
+      const { interpolatedPosition: p, interpolatedQuaternion: q } =
+        this.ballBody;
+      this.ball.position.set(p.x, p.y, p.z);
+      this.light.position.set(p.x, 20, p.z);
+      this.ball.quaternion.set(q.x, q.y, q.z, q.w);
     } else {
       this.ball.position.set(-68.5, 19, 36.1);
       this.light.position.set(-68.5, 20, 36.1);
@@ -199,5 +192,6 @@ export class Playground {
         this.ball.quaternion.w
       );
     }
+    return goal;
   }
 }

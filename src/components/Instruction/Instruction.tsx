@@ -2,78 +2,53 @@ import {
   faArrowDown,
   faArrowLeft,
   faArrowRight,
-  faArrowTurnDown,
   faArrowUp,
-  faC,
   faGripLines,
-  faR,
   faXmark
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import React, { useState } from "react";
 import styles from "./Instruction.module.css";
+
+const ROWS: { key: React.ReactNode; label: string }[] = [
+  { key: <FontAwesomeIcon icon={faArrowUp} />, label: "Accelerate" },
+  { key: <FontAwesomeIcon icon={faArrowDown} />, label: "Brake/Reverse" },
+  {
+    key: (
+      <>
+        <FontAwesomeIcon icon={faArrowLeft} />
+        <FontAwesomeIcon icon={faArrowRight} />
+      </>
+    ),
+    label: "Steer"
+  },
+  { key: "SPACE", label: "Handbrake" },
+  { key: "R", label: "Reset car" },
+  { key: "TAB", label: "Change car" },
+  { key: "C", label: "Change camera" },
+  { key: "N", label: "Day / night" },
+  { key: "M", label: "Sound on/off" },
+  { key: "1–4", label: "Jump to section" }
+];
+
 const Instruction = () => {
   const [hide, setHide] = useState(false);
   return (
-    <div className={`${styles.container}`}>
-      <div
+    <div className={styles.container}>
+      <button
         className={styles.close}
-        onClick={() => {
-          setHide(!hide);
-        }}
+        onClick={() => setHide(!hide)}
+        aria-label={hide ? "Show controls" : "Hide controls"}
       >
         <FontAwesomeIcon icon={hide ? faGripLines : faXmark} />
-      </div>
-      <div className={`${styles.wrapper} ${hide && styles.hide}`}>
-        <div className={styles.row}>
-          <div>
-            <FontAwesomeIcon icon={faArrowUp} />
+      </button>
+      <div className={`${styles.wrapper} ${hide ? styles.hide : ""}`}>
+        {ROWS.map(({ key, label }) => (
+          <div className={styles.row} key={label}>
+            <div>{key}</div>
+            <div>{label}</div>
           </div>
-          <div>Accelerate</div>
-        </div>
-        <div className={styles.row}>
-          <div>
-            <FontAwesomeIcon icon={faArrowDown} />
-          </div>
-          <div>Brake/Reverse</div>
-        </div>
-        <div className={styles.row}>
-          <div>
-            <FontAwesomeIcon icon={faArrowLeft} />
-          </div>
-          <div>Turn left</div>
-        </div>
-        <div className={styles.row}>
-          <div>
-            <FontAwesomeIcon icon={faArrowRight} />
-          </div>
-          <div>Turn right</div>
-        </div>
-        <div className={styles.row}>
-          <div>
-            <FontAwesomeIcon icon={faR} />
-          </div>
-          <div>Reset car</div>
-        </div>
-        {/* <div className={styles.row}>
-          <div>
-            <FontAwesomeIcon
-              icon={faArrowTurnDown}
-              style={{ transform: "rotate(90deg)" }}
-            />
-          </div>
-          <div>Send a message</div>
-        </div> */}
-        <div className={styles.row}>
-          <div>TAB</div>
-          <div>Change Car</div>
-        </div>
-        <div className={styles.row}>
-          <div>
-            <FontAwesomeIcon icon={faC} />
-          </div>
-          <div>Change Camera</div>
-        </div>
+        ))}
       </div>
     </div>
   );

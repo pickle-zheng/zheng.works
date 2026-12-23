@@ -78,17 +78,9 @@ export class ExperienceBlock {
     this.scene.add(this.blockGroup);
   }
   updatePosition() {
-    this.blockGroup.position.set(
-      this.supportBody.position.x,
-      this.supportBody.position.y,
-      this.supportBody.position.z
-    );
-
-    this.blockGroup.quaternion.set(
-      this.supportBody.quaternion.x,
-      this.supportBody.quaternion.y,
-      this.supportBody.quaternion.z,
-      this.supportBody.quaternion.w
-    );
+    const { interpolatedPosition: p, interpolatedQuaternion: q } =
+      this.supportBody;
+    this.blockGroup.position.set(p.x, p.y, p.z);
+    this.blockGroup.quaternion.set(q.x, q.y, q.z, q.w);
   }
 }

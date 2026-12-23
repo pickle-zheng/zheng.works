@@ -1,57 +1,40 @@
-import React, { useRef } from "react";
-
+import React from "react";
+import { GROUND_SIZE, SectionId, SECTIONS } from "../../utils/portfolioData";
 import styles from "./MiniMap.module.css";
 
+// The ground texture is drawn with image-up = world +z and image-right = world -x.
+const toMap = (x: number, z: number) => ({
+  left: `${(0.5 - x / GROUND_SIZE) * 100}%`,
+  top: `${(0.5 - z / GROUND_SIZE) * 100}%`
+});
+
 const MiniMap = ({
-  carPositions,
-  groundSize
-}: // socketId
-{
-  carPositions: any[] | undefined;
-  groundSize: { x: number; y: number } | undefined;
-  // socketId: string | undefined;
-}) => {
-  const calculatePosition = ({ x, z }: { x: number; z: number }) => {
-    if (groundSize && wrapperRef) {
-      const xPixel = Math.floor(
-        (x / groundSize.x) * wrapperRef.current?.clientWidth
-      );
-      const yPixel = Math.floor(
-        (z / groundSize.y) * wrapperRef.current?.clientHeight
-      );
-      return `translate(${-xPixel}px, ${-yPixel}px)`;
-    } else {
-      return `translate(0px, 0px)`;
-    }
-  };
-  const wrapperRef = useRef<any>(null);
-  return (
-    <div className={styles.container} ref={wrapperRef}>
-      <div className={styles.wrapper}>
-        {carPositions?.length
-          ? carPositions.map((carPosition, i) => (
-              <span
-                className={styles.hostCar}
-                // className={socketId === carPosition.id ? styles.hostCar : ""}
-                style={{
-                  transform: calculatePosition({
-                    x: carPosition.position.x,
-                    z: carPosition.position.z
-                  })
-                }}
-                key={i}
-              ></span>
-            ))
-          : null}
-      </div>
-      <div className={styles.orientations}>
-        <div className={styles.north}>N</div>
-        <div className={styles.east}>E</div>
-        <div className={styles.south}>S</div>
-        <div className={styles.west}>W</div>
-      </div>
-    </div>
-  );
-};
+  car,
+  onTravel
+}: {
+  car: { x: number; z: number; yaw: number };
+  onTravel: (id: SectionId) => void;
+}) => (
+  <div className={styles.container} aria-label='Map'>
+    {SECTIONS.filter((s) => s.id !== "home").map((section) => (
+      <button
+        key={section.id}
+        className={styles.marker}
+        style={toMap(section.x, section.z)}
+        onClick={() => onTravel(section.id)}
+        title={`Go to ${section.label}`}
+      >
+        {section.label}
+      </button>
+    ))}
+    <span
+      className={styles.car}
+      style={{
+        ...toMap(car.x, car.z),
+        transform: `translate(-50%, -50%) rotate(${Math.PI - car.yaw}rad)`
+      }}
+    />
+  </div>
+);
 
 export default MiniMap;
