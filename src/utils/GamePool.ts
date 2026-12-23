@@ -23,7 +23,7 @@ export class GamePool {
   loaderManager: THREE.LoadingManager;
   userName: string;
   constructor(
-    canvasRef: RefObject<HTMLCanvasElement>,
+    canvasRef: RefObject<HTMLCanvasElement | null>,
     socket: any,
     setScore: Dispatch<SetStateAction<number[]>>,
     userInfo: userInfo
@@ -87,7 +87,7 @@ export class GamePool {
     renderer.setSize(window.innerWidth, window.innerHeight);
 
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     document.body.appendChild(renderer.domElement);
 
     const labelRenderer = new CSS2DRenderer();
@@ -246,7 +246,7 @@ export class GamePool {
     // physicsFolder.add(world.gravity, "z", -10.0, 10.0, 0.1);
     // physicsFolder.open();
 
-    const clock = new THREE.Clock();
+    const timer = new THREE.Timer();
     let delta;
 
     // const cannonDebugRenderer = new CannonDebugRenderer(this.scene, this.world);
@@ -260,7 +260,8 @@ export class GamePool {
 
       // helper.update();
 
-      delta = Math.min(clock.getDelta(), 0.1);
+      timer.update();
+      delta = Math.min(timer.getDelta(), 0.1);
       this.world.step(delta);
 
       // cannonDebugRenderer.update();

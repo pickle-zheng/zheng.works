@@ -9,7 +9,7 @@ import { Tree } from "./Tree";
 import { ExperienceBlock } from "./ExperienceBlock";
 import { CATSection } from "./CATSection";
 import { Playground } from "./Playground";
-import { CSS2DRenderer } from "three/examples/jsm/Addons.js";
+import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 
 export class PortFolioPool {
   scene: THREE.Scene;
@@ -23,7 +23,7 @@ export class PortFolioPool {
   carTypes = ["pickup", "sedan", "jeep"];
   groundSize: { x: number; y: number };
   loaderManager: THREE.LoadingManager;
-  constructor(canvasRef: RefObject<HTMLCanvasElement>, socket?: any) {
+  constructor(canvasRef: RefObject<HTMLCanvasElement | null>, socket?: any) {
     this.hostCarPosition = { x: 0, y: 0, z: 0 };
     this.socketId = socket?.id;
     if (!canvasRef.current) {
@@ -79,7 +79,7 @@ export class PortFolioPool {
     renderer.setSize(window.innerWidth, window.innerHeight);
 
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     document.body.appendChild(renderer.domElement);
 
     const labelRenderer = new CSS2DRenderer();
@@ -291,7 +291,7 @@ export class PortFolioPool {
     // physicsFolder.add(world.gravity, "z", -10.0, 10.0, 0.1);
     // physicsFolder.open();
 
-    const clock = new THREE.Clock();
+    const timer = new THREE.Timer();
     let delta;
 
     // const cannonDebugRenderer = new CannonDebugRenderer(this.scene, this.world);
@@ -305,7 +305,8 @@ export class PortFolioPool {
 
       // helper.update();
 
-      delta = Math.min(clock.getDelta(), 0.1);
+      timer.update();
+      delta = Math.min(timer.getDelta(), 0.1);
       this.world.step(delta);
 
       // cannonDebugRenderer.update();

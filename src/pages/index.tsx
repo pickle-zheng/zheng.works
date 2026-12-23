@@ -1,5 +1,6 @@
 import type { NextPage } from "next";
 import Head from "next/head";
+import Script from "next/script";
 import { useEffect } from "react";
 import Canvas from "../components/Canvas/Canvas";
 import Instruction from "../components/Instruction/Instruction";
@@ -22,22 +23,20 @@ const Home: NextPage = (props: any) => {
       <Head>
         <title>zz</title>
         <meta property='og:title' content='Game - Zheng Works' key='title' />
-        <script
-          async
-          src={`https://www.googletagmanager.com/gtag/js?id=G-D3MKH4NHZ0`}
-        />
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `
-            window.dataLayer = window.dataLayer || [];
-            function gtag(){dataLayer.push(arguments);}
-            gtag('js', new Date());
-
-            gtag('config', 'G-D3MKH4NHZ0');
-            `
-          }}
-        />
       </Head>
+      <Script
+        src={`https://www.googletagmanager.com/gtag/js?id=G-D3MKH4NHZ0`}
+        strategy='afterInteractive'
+      />
+      <Script id='gtag-init' strategy='afterInteractive'>
+        {`
+          window.dataLayer = window.dataLayer || [];
+          function gtag(){dataLayer.push(arguments);}
+          gtag('js', new Date());
+
+          gtag('config', 'G-D3MKH4NHZ0');
+        `}
+      </Script>
       {props.deviceType === "mobile" ? (
         <DesktopOnly />
       ) : (
