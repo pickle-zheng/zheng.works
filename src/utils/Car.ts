@@ -64,6 +64,9 @@ const WHEEL_OFFSETS = {
 type WheelId = keyof typeof WHEEL_OFFSETS;
 
 const UP = new THREE.Vector3(0, 1, 0);
+const CANNON_UP = new CANNON.Vec3(0, 1, 0);
+const _localUp = new CANNON.Vec3();
+const _rightingTorque = new CANNON.Vec3();
 
 // Loaded OBJ templates are shared between every Car of the same type, so their
 // geometry is flagged and must never be disposed with an individual car.
@@ -183,7 +186,7 @@ export class Car {
 
     this.scene.add(this.car);
 
-    this.carBody = new CANNON.Body({ mass });
+    this.carBody = new CANNON.Body({ mass, angularDamping: 0.45 });
     this.carBody.addShape(new CANNON.Box(new CANNON.Vec3(0.6, bodyHeight, 1)));
     this.carBody.position.set(position.x, position.y, position.z);
     this.carBody.quaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
@@ -297,6 +300,13 @@ export class Car {
   }
 
   update() {
+    // Anti-roll stabilizer: gently torques the chassis back upright when leaning.
+    this.carBody.quaternion.vmult(CANNON_UP, _localUp);
+    _localUp.cross(CANNON_UP, _rightingTorque);
+    const strength = this.carBody.mass * 38;
+    this.carBody.torque.x += _rightingTorque.x * strength;
+    this.carBody.torque.z += _rightingTorque.z * strength;
+
     const { interpolatedPosition: p, interpolatedQuaternion: q } = this.carBody;
     this.car.position.set(p.x, p.y, p.z);
     this.car.quaternion.set(q.x, q.y, q.z, q.w);

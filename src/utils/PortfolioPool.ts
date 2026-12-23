@@ -546,7 +546,10 @@ export class PortfolioPool {
       turning
     );
 
-    this.hostCar.drive(this.forwardVelocity, this.rightVelocity);
+    // Speed-sensitive steering: tighter at low speed, calmer at high speed to prevent rollovers.
+    const speedRatio = Math.min(Math.abs(this.forwardVelocity) / maxVelocity, 1);
+    const effectiveSteer = this.rightVelocity * (1 - speedRatio * 0.55);
+    this.hostCar.drive(this.forwardVelocity, effectiveSteer);
     const rpm = this.updateTransmission(delta, maxVelocity);
     this.sound.setEngine(rpm, thrusting, this.shiftTimer > 0);
 
