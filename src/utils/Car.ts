@@ -76,6 +76,41 @@ const REAR_FRICTION_SLIP = 1.15; // rear breaks loose first -> rally oversteer
 const ROLL_INFLUENCE = 0.07; // low = composure; higher = more body roll / tip
 
 const UP = new THREE.Vector3(0, 1, 0);
+
+const TAILLIGHT_CONFIG: Record<
+  Exclude<CarType, "supercar">,
+  { x: number; y: number; z: number; w: number; h: number }
+> = {
+  pickup: { x: 0.45, y: 0.08, z: 1.07, w: 0.16, h: 0.13 },
+  sedan: { x: 0.39, y: 0.08, z: 1.08, w: 0.22, h: 0.09 },
+  jeep: { x: 0.47, y: 0.08, z: 1.15, w: 0.16, h: 0.14 }
+};
+
+const createTaillights = (
+  carType: Exclude<CarType, "supercar">,
+  lensMat: THREE.MeshBasicMaterial
+) => {
+  const { x, y, z, w, h } = TAILLIGHT_CONFIG[carType];
+  const group = new THREE.Group();
+  const bezelMat = new THREE.MeshStandardMaterial({
+    color: 0x18181b,
+    roughness: 0.6
+  });
+  for (const side of [-1, 1]) {
+    const bezel = new THREE.Mesh(
+      new THREE.BoxGeometry(w + 0.03, h + 0.03, 0.05),
+      bezelMat
+    );
+    bezel.position.set(side * x, y, z);
+    group.add(bezel);
+
+    const lens = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.05), lensMat);
+    lens.name = "taillight";
+    lens.position.set(side * x, y, z + 0.015);
+    group.add(lens);
+  }
+  return group;
+};
 const CANNON_UP = new CANNON.Vec3(0, 1, 0);
 const _localUp = new CANNON.Vec3();
 const _rightingTorque = new CANNON.Vec3();
@@ -107,6 +142,10 @@ export class Car {
   vehicle: CANNON.RaycastVehicle;
   rideY: number;
   headlights: THREE.SpotLight[] = [];
+  taillightMaterials: THREE.MeshBasicMaterial[] = [];
+  brakeLights: THREE.SpotLight[] = [];
+  isNight = false;
+  rearLightMode: "off" | "brake" | "reverse" = "off";
   glowMaterials: THREE.MeshBasicMaterial[] = [];
   disposed = false;
 
@@ -134,6 +173,15 @@ export class Car {
 
     if (carType === "supercar") {
       const supercar = Car.createSupercarMesh(color);
+      supercar.traverse((child) => {
+        if (
+          child instanceof THREE.Mesh &&
+          child.name === "taillight" &&
+          child.material instanceof THREE.MeshBasicMaterial
+        ) {
+          this.taillightMaterials.push(child.material);
+        }
+      });
       supercar.position.y = bodyOffset;
       supercar.add(this.createInterior());
       this.car.add(supercar);
@@ -162,8 +210,9 @@ export class Car {
             child.material = glow;
           }
           if (name.includes("taillight")) {
-            const glow = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+            const glow = new THREE.MeshBasicMaterial({ color: 0x660808 });
             this.glowMaterials.push(glow);
+            this.taillightMaterials.push(glow);
             child.material = glow;
           }
           if (name.includes("bumper"))
@@ -183,7 +232,11 @@ export class Car {
         });
         obj.position.y = bodyOffset;
         obj.add(this.createInterior());
+        const lensMat = new THREE.MeshBasicMaterial({ color: 0x550808 });
+        this.taillightMaterials.push(lensMat);
+        obj.add(createTaillights(carType, lensMat));
         this.car.add(obj);
+        this.syncTaillights();
       });
     }
 
@@ -200,6 +253,27 @@ export class Car {
       this.car.add(target);
       this.headlights.push(headlight);
     }
+
+    // Rear brake/reverse lights: one spotlight per taillight lens, mounted
+    // at the lens and aimed backward onto the road. Aiming outward (rather
+    // than a point light behind the bumper) keeps the glow from shining
+    // through the bodywork into the cabin.
+    const tailX = carType === "supercar" ? 0.42 : TAILLIGHT_CONFIG[carType].x;
+    const tailZ = carType === "supercar" ? 1.12 : TAILLIGHT_CONFIG[carType].z;
+    const tailY =
+      (carType === "supercar" ? 0.12 : TAILLIGHT_CONFIG[carType].y) +
+      bodyOffset;
+    for (const side of [-1, 1]) {
+      const spot = new THREE.SpotLight(0xff1a1a, 0, 13, 0.62, 0.65, 1.3);
+      spot.position.set(side * tailX, tailY, tailZ + 0.05);
+      const target = new THREE.Object3D();
+      target.position.set(side * tailX * 1.3, tailY - 0.9, tailZ + 4.5);
+      spot.target = target;
+      this.car.add(spot);
+      this.car.add(target);
+      this.brakeLights.push(spot);
+    }
+    this.syncTaillights();
 
     this.scene.add(this.car);
 
@@ -413,9 +487,45 @@ export class Car {
   }
 
   setNight(night: boolean) {
+    this.isNight = night;
     // Toggling visibility would change the light count and recompile every material.
     this.headlights.forEach((light) => {
       light.intensity = night ? 18 : 0;
+    });
+    this.syncTaillights();
+  }
+
+  setRearLights(mode: "off" | "brake" | "reverse") {
+    if (mode === this.rearLightMode) return;
+    this.rearLightMode = mode;
+    this.syncTaillights();
+  }
+
+  private syncTaillights() {
+    const reversing = this.rearLightMode === "reverse";
+    const braking = this.rearLightMode === "brake";
+    const lensColor = reversing
+      ? 0xf8fafc
+      : braking
+        ? 0xff2222
+        : this.isNight
+          ? 0xcc1111
+          : 0x550808;
+    this.taillightMaterials.forEach((mat) => mat.color.setHex(lensColor));
+    const intensity = reversing
+      ? this.isNight
+        ? 20
+        : 9
+      : braking
+        ? this.isNight
+          ? 26
+          : 11
+        : this.isNight
+          ? 3
+          : 0;
+    this.brakeLights.forEach((light) => {
+      light.color.setHex(reversing ? 0xf8fafc : 0xff1a1a);
+      light.intensity = intensity;
     });
   }
 
@@ -573,7 +683,14 @@ export class Car {
     addPart(new THREE.BoxGeometry(0.28, 0.05, 0.08), headlightMat, 0.42, 0.05, -1.08, 0, -0.12);
 
     // Full-width LED taillight bar
-    addPart(new THREE.BoxGeometry(1.14, 0.05, 0.05), taillightMat, 0, 0.12, 1.12);
+    const tailBar = addPart(
+      new THREE.BoxGeometry(1.14, 0.05, 0.05),
+      taillightMat,
+      0,
+      0.12,
+      1.12
+    );
+    tailBar.name = "taillight";
 
     // Rear diffuser & quad exhaust tips
     addPart(new THREE.BoxGeometry(1.12, 0.12, 0.12), carbonMat, 0, -0.09, 1.11);
@@ -792,6 +909,12 @@ export class RemoteCar {
             });
         });
         obj.position.y = bodyOffset;
+        obj.add(
+          createTaillights(
+            carType,
+            new THREE.MeshBasicMaterial({ color: 0xcc1111 })
+          )
+        );
         this.group.add(obj);
       });
     }

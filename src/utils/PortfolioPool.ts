@@ -559,6 +559,10 @@ export class PortfolioPool {
       Math.abs(this.rightVelocity) > turning * 0.45 &&
       this.hostCar.speed > 6;
     this.hostCar.drive(this.forwardVelocity, effectiveSteer, handbrake, powerDrifting);
+    const reversing = Boolean(down) && !handbrake && this.forwardSpeed() < 0.5;
+    this.hostCar.setRearLights(
+      handbrake ? "brake" : reversing ? "reverse" : down ? "brake" : "off"
+    );
     const rpm = this.updateTransmission(delta, maxVelocity);
     this.sound.setEngine(rpm, thrusting, this.shiftTimer > 0);
 
