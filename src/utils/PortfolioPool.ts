@@ -78,6 +78,7 @@ export class PortfolioPool {
   goals = 0;
   forwardVelocity = 0;
   rightVelocity = 0;
+  smoothedWheelSpeed = 0;
   heldKeys: Record<string, boolean> = {};
   nearbyExperience: string | null = null;
   lastSpeed = -1;
@@ -298,6 +299,7 @@ export class PortfolioPool {
   private resetDriveState(x: number, z: number, yaw: number) {
     this.forwardVelocity = 0;
     this.rightVelocity = 0;
+    this.smoothedWheelSpeed = 0;
     this.skidMarks?.stop();
     this.smoothForward.set(-Math.sin(yaw), 0, -Math.cos(yaw));
     this.smoothLookAt.set(x, 1, z).addScaledVector(this.smoothForward, 4);
@@ -547,17 +549,27 @@ export class PortfolioPool {
     );
 
     // Speed-sensitive steering: tighter at low speed, calmer at high speed to prevent rollovers.
+    const handbrake = Boolean(keys[" "]);
     const speedRatio = Math.min(Math.abs(this.forwardVelocity) / maxVelocity, 1);
-    const effectiveSteer = this.rightVelocity * (1 - speedRatio * 0.55);
-    this.hostCar.drive(this.forwardVelocity, effectiveSteer);
+    const effectiveSteer = this.rightVelocity * (1 - speedRatio * 0.2);
+    // Power drift: full throttle + hard steering at speed breaks rear traction
+    // while still driving — steer into the turn, then counter-steer to hold it.
+    const powerDrifting =
+      !handbrake &&
+      Boolean(up) &&
+      this.forwardVelocity > maxVelocity * 0.35 &&
+      Math.abs(this.rightVelocity) > turning * 0.45 &&
+      this.hostCar.speed > 6;
+    this.hostCar.drive(this.forwardVelocity, effectiveSteer, handbrake, powerDrifting);
     const rpm = this.updateTransmission(delta, maxVelocity);
     this.sound.setEngine(rpm, thrusting, this.shiftTimer > 0);
 
     const speed = this.hostCar.speed;
     const skidding =
-      speed > 7 &&
-      (Math.abs(this.rightVelocity) > turning * 0.7 ||
-        (down && this.forwardVelocity <= 0 && this.forwardSpeed() > 5));
+      ((handbrake || powerDrifting) && speed > 3) ||
+      (speed > 7 &&
+        (Math.abs(this.rightVelocity) > turning * 0.7 ||
+          (down && this.forwardVelocity <= 0 && this.forwardSpeed() > 5)));
     const rearWheels = [
       this.hostCar.wheelMeshes.LB.position,
       this.hostCar.wheelMeshes.RB.position
@@ -572,19 +584,27 @@ export class PortfolioPool {
   private updateTransmission(delta: number, maxVelocity: number) {
     if (this.shiftTimer > 0) this.shiftTimer = Math.max(0, this.shiftTimer - delta);
 
+    // Engine and gears follow the rear wheels' actual spin, not the throttle
+    // command — so revs drop when the wheels stall against a wall and follow
+    // the car when rolling/coasting. Smoothed to hide 60 Hz physics jitter.
+    const alpha = Math.min(1, delta * 12);
+    this.smoothedWheelSpeed +=
+      (this.hostCar.wheelSpeed - this.smoothedWheelSpeed) * alpha;
+    const wheelSpeed = this.smoothedWheelSpeed;
+
     let label: string;
     let rpm: number;
 
-    if (this.forwardVelocity < -1) {
+    if (wheelSpeed < -1.5) {
       if (this.gear !== -1) {
         this.gear = -1;
         this.sound.shift(false);
       }
       label = "R";
-      rpm = Math.min(Math.abs(this.forwardVelocity) / 40, 1) * 0.75;
+      rpm = Math.min(Math.abs(wheelSpeed) / 40, 1) * 0.75;
     } else {
       if (this.gear < 1) this.gear = 1;
-      const ratio = Math.min(Math.max(this.forwardVelocity / maxVelocity, 0), 1);
+      const ratio = Math.min(Math.max(wheelSpeed / maxVelocity, 0), 1);
 
       if (this.gear < 4 && ratio > GEAR_MAX[this.gear]) {
         this.gear += 1;

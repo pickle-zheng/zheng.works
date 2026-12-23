@@ -67,6 +67,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 const CANNON_UP = new CANNON.Vec3(0, 1, 0);
 const _localUp = new CANNON.Vec3();
 const _rightingTorque = new CANNON.Vec3();
+const _carRight = new THREE.Vector3();
 
 // Loaded OBJ templates are shared between every Car of the same type, so their
 // geometry is flagged and must never be disposed with an individual car.
@@ -91,6 +92,7 @@ export class Car {
   wheelMeshes: Record<WheelId, THREE.Mesh>;
   wheelBodies: Record<WheelId, CANNON.Body>;
   constraints: Record<WheelId, CANNON.HingeConstraint>;
+  rearWheelMaterial: CANNON.Material;
   headlights: THREE.SpotLight[] = [];
   glowMaterials: THREE.MeshBasicMaterial[] = [];
   disposed = false;
@@ -186,15 +188,18 @@ export class Car {
 
     this.scene.add(this.car);
 
-    this.carBody = new CANNON.Body({ mass, angularDamping: 0.45 });
+    this.carBody = new CANNON.Body({ mass, angularDamping: 0.08 });
     this.carBody.addShape(new CANNON.Box(new CANNON.Vec3(0.6, bodyHeight, 1)));
     this.carBody.position.set(position.x, position.y, position.z);
     this.carBody.quaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
     this.world.addBody(this.carBody);
 
-    const wheelMaterial = new CANNON.Material("wheelMaterial");
-    wheelMaterial.friction = 0.5;
-    wheelMaterial.restitution = 0.5;
+    const frontWheelMaterial = new CANNON.Material("frontWheelMaterial");
+    frontWheelMaterial.friction = 0.14;
+    frontWheelMaterial.restitution = 0.4;
+    this.rearWheelMaterial = new CANNON.Material("rearWheelMaterial");
+    this.rearWheelMaterial.friction = 0.09;
+    this.rearWheelMaterial.restitution = 0.4;
     const wheelMeshMaterial = new THREE.MeshLambertMaterial({
       color: 0x000000
     });
@@ -220,7 +225,7 @@ export class Car {
 
       const body = new CANNON.Body({
         mass: front ? 500 : 600,
-        material: wheelMaterial
+        material: front ? frontWheelMaterial : this.rearWheelMaterial
       });
       body.addShape(new CANNON.Sphere(0.22));
       body.position.set(mesh.position.x, mesh.position.y, mesh.position.z);
@@ -253,11 +258,43 @@ export class Car {
     this.constraints.RB.enableMotor();
   }
 
-  drive(motorSpeed: number, steer: number) {
-    this.constraints.LB.setMotorSpeed(motorSpeed);
-    this.constraints.RB.setMotorSpeed(motorSpeed);
+  drive(motorSpeed: number, steer: number, handbrake = false, powerDrift = false) {
+    // Power drift spins the rear wheels faster than rolling speed to break
+    // traction under throttle; the handbrake instead locks them entirely.
+    const rearMotorSpeed = handbrake
+      ? 0
+      : powerDrift
+        ? motorSpeed * 1.35
+        : motorSpeed;
+    this.constraints.LB.setMotorSpeed(rearMotorSpeed);
+    this.constraints.RB.setMotorSpeed(rearMotorSpeed);
     this.constraints.LF.axisA.z = steer;
     this.constraints.RF.axisA.z = steer;
+
+    // Handbrake and power drift both drop rear grip and yaw the tail out when
+    // steering at speed. Counter-steering applies opposite torque, which
+    // catches the tail and lets you hold the drift angle.
+    this.rearWheelMaterial.friction = handbrake
+      ? 0.02
+      : powerDrift
+        ? 0.03
+        : 0.09;
+    if ((handbrake || powerDrift) && Math.abs(steer) > 0.01) {
+      const speed = this.speed;
+      if (speed > 3) {
+        const kick = powerDrift && !handbrake ? 0.15 : 0.45;
+        // Full kick to initiate rotation; much gentler when counter-steering
+        // against the current rotation so the assist catches instead of
+        // spinning the car the other way, and off entirely once the car is
+        // already rotating fast so sustained lock can't spin it out.
+        const yawVel = this.carBody.angularVelocity.y;
+        const catching = -steer * yawVel < 0;
+        const capped = !catching && Math.abs(yawVel) > 1.8;
+        const factor = capped ? 0 : catching ? 0.3 : 1;
+        this.carBody.torque.y -=
+          steer * Math.min(speed, 25) * this.carBody.mass * kick * factor;
+      }
+    }
   }
 
   teleport(position: THREE.Vector3, yaw: number) {
@@ -290,6 +327,21 @@ export class Car {
 
   get speed() {
     return this.carBody.velocity.length();
+  }
+
+  // Drives the engine/gearbox sound: signed spin of the driven rear wheels
+  // around the car's axle, in the same units as the hinge motor speed.
+  // Positive means rolling forward (forward is -Z, so forward roll spins
+  // the wheels around the car's -X axis).
+  get wheelSpeed() {
+    _carRight.set(1, 0, 0).applyQuaternion(this.car.quaternion);
+    const spin = (body: CANNON.Body) =>
+      -(
+        body.angularVelocity.x * _carRight.x +
+        body.angularVelocity.y * _carRight.y +
+        body.angularVelocity.z * _carRight.z
+      );
+    return (spin(this.wheelBodies.LB) + spin(this.wheelBodies.RB)) / 2;
   }
 
   setNight(night: boolean) {

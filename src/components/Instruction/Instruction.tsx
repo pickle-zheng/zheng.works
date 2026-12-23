@@ -23,6 +23,7 @@ const ROWS: { key: React.ReactNode; label: string }[] = [
     label: "Steer"
   },
   { key: "SPACE", label: "Handbrake" },
+  { key: "↑ + ←→", label: "Power drift" },
   { key: "R", label: "Reset car" },
   { key: "TAB", label: "Change car" },
   { key: "C", label: "Change camera" },
