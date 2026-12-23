@@ -23,11 +23,13 @@ const Canvas = () => {
   const [loaded, setLoaded] = useState(false);
   const [started, setStarted] = useState(false);
   const [speed, setSpeed] = useState(0);
+  const [gear, setGear] = useState("1");
   const [nearby, setNearby] = useState<string | null>(null);
   const [goals, setGoals] = useState(0);
   const [collected, setCollected] = useState({ count: 0, total: 0 });
   const [car, setCar] = useState({ x: 0, z: 0, yaw: 0 });
   const [settings, setSettings] = useState<PoolSettings | null>(null);
+  const [peers, setPeers] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((message: string) => {
@@ -50,6 +52,7 @@ const Canvas = () => {
         onProgress: setProgress,
         onLoaded: () => setLoaded(true),
         onSpeed: setSpeed,
+        onGear: setGear,
         onNearbyExperience: setNearby,
         onGoal: (count) => {
           setGoals(count);
@@ -65,7 +68,8 @@ const Canvas = () => {
           );
         },
         onCarMove: (x, z, yaw) => setCar({ x, z, yaw }),
-        onSettings: setSettings
+        onSettings: setSettings,
+        onPeersChange: setPeers
       }
     });
     poolRef.current = pool;
@@ -103,9 +107,11 @@ const Canvas = () => {
           {!compact && <Instruction />}
           <Hud
             speed={speed}
+            gear={gear}
             collected={collected.count}
             total={collected.total}
             goals={goals}
+            peers={peers}
             settings={settings}
             compact={compact}
             onTravel={travel}

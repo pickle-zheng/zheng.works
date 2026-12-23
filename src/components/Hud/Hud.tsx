@@ -10,6 +10,7 @@ import {
   faLaptopCode,
   faMoon,
   faSun,
+  faUsers,
   faVideo,
   faVolumeHigh,
   faVolumeXmark,
@@ -28,9 +29,11 @@ const SECTION_ICONS: Record<SectionId, IconDefinition> = {
 
 const Hud = ({
   speed,
+  gear,
   collected,
   total,
   goals,
+  peers,
   settings,
   compact,
   onTravel,
@@ -40,9 +43,11 @@ const Hud = ({
   onNextCar
 }: {
   speed: number;
+  gear: string;
   collected: number;
   total: number;
   goals: number;
+  peers: number;
   settings: PoolSettings;
   compact: boolean;
   onTravel: (id: SectionId) => void;
@@ -111,6 +116,9 @@ const Hud = ({
         <div className={styles.speed}>
           <span className={styles.speedValue}>{speed}</span>
           <span className={styles.speedUnit}>km/h</span>
+          <span className={styles.gear} title='Current gear'>
+            {gear}
+          </span>
         </div>
         <div className={styles.counters}>
           <span title='Gems found'>
@@ -119,6 +127,11 @@ const Hud = ({
           <span title='Goals scored'>
             <FontAwesomeIcon icon={faFutbol} /> {goals}
           </span>
+          {peers > 0 && (
+            <span title='Drivers online'>
+              <FontAwesomeIcon icon={faUsers} /> {peers + 1}
+            </span>
+          )}
         </div>
       </div>
     </>

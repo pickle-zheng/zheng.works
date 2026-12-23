@@ -12,6 +12,7 @@ import { Playground } from "./Playground";
 import { Collectibles } from "./Collectibles";
 import { Dust, SkidMarks } from "./Effects";
 import { Sound } from "./Sound";
+import { Multiplayer } from "./Multiplayer";
 import {
   EXPERIENCES,
   GROUND_SIZE,
@@ -30,15 +31,22 @@ export type PoolSettings = {
   carType: CarType;
 };
 
+// Normalized speed thresholds for 4 long forward gears (with hysteresis to avoid hunting).
+const GEAR_MAX = [0, 0.28, 0.54, 0.78, 1.0];
+const GEAR_DOWN = [0, 0, 0.18, 0.42, 0.66];
+const GEAR_ACCEL = [0.45, 0.45, 0.35, 0.27, 0.2];
+
 export type PoolCallbacks = {
   onProgress?: (progress: number) => void;
   onLoaded?: () => void;
   onSpeed?: (kmh: number) => void;
+  onGear?: (gear: string) => void;
   onNearbyExperience?: (id: string | null) => void;
   onGoal?: (goals: number) => void;
   onCollect?: (collected: number, total: number) => void;
   onCarMove?: (x: number, z: number, yaw: number) => void;
   onSettings?: (settings: PoolSettings) => void;
+  onPeersChange?: (count: number) => void;
 };
 
 export class PortfolioPool {
@@ -61,6 +69,7 @@ export class PortfolioPool {
   collectibles: Collectibles;
   skidMarks: SkidMarks;
   dust: Dust;
+  multiplayer: Multiplayer;
   sunLights: THREE.DirectionalLight[] = [];
   moonLight: THREE.HemisphereLight;
   groundSize = { x: GROUND_SIZE, y: GROUND_SIZE };
@@ -77,6 +86,13 @@ export class PortfolioPool {
   pixelRatio = 1;
   perfFrames = 0;
   perfTime = 0;
+  localBallTouch = 0;
+  lastBallTouch = 0;
+  joinedAt = Date.now();
+  hasUserPickedCar = false;
+  gear = 1;
+  shiftTimer = 0;
+  lastGearLabel = "1";
 
   timer = new THREE.Timer();
   frame = 0;
@@ -188,6 +204,30 @@ export class PortfolioPool {
     this.collectibles = new Collectibles(this.scene);
     this.skidMarks = new SkidMarks(this.scene, lowPower ? 300 : 600);
     this.dust = new Dust(this.scene, lowPower ? 40 : 80);
+    this.multiplayer = new Multiplayer(this.scene, this.loaderManager, {
+      onPeersChange: (count) => this.callbacks.onPeersChange?.(count),
+      onPeerState: (state, taken) => {
+        if (this.hasUserPickedCar) return;
+        const current = CAR_TYPES[this.hostCarTypeIndex];
+        if (!taken.has(current)) return;
+        // Only the newer arrival rotates so existing visitors keep their car.
+        if (state.joinedAt !== undefined && state.joinedAt > this.joinedAt) {
+          return;
+        }
+        const freeIndex = CAR_TYPES.findIndex((type) => !taken.has(type));
+        if (freeIndex === -1 || freeIndex === this.hostCarTypeIndex) return;
+        this.hostCarTypeIndex = freeIndex;
+        const { x, z } = this.hostCar.carBody.position;
+        this.replaceCar(x, z, this.carYaw());
+        this.emitSettings();
+      },
+      onBallState: (state) => {
+        if (state.touchTime < this.lastBallTouch) return;
+        this.lastBallTouch = state.touchTime;
+        this.playground.applyBallState(state);
+      }
+    });
+    this.playground.ballBody.addEventListener("collide", this.onBallCollide);
 
     document.addEventListener("keydown", this.onKeyDown);
     document.addEventListener("keyup", this.onKeyUp);
@@ -283,6 +323,22 @@ export class PortfolioPool {
     this.sound.impact(Math.abs(event.contact.getImpactVelocityAlongNormal()));
   };
 
+  private onBallCollide = (event: { body: CANNON.Body }) => {
+    const body = event.body;
+    const isHostCar =
+      body === this.hostCar.carBody ||
+      Object.values(this.hostCar.wheelBodies).includes(body);
+    if (!isHostCar) return;
+    const now = Date.now();
+    this.localBallTouch = now;
+    this.lastBallTouch = now;
+    this.multiplayer.broadcastBall(
+      { ...this.playground.getBallState(), touchTime: now },
+      performance.now(),
+      true
+    );
+  };
+
   private normalizeKey(key: string) {
     return key.length === 1 ? key.toLowerCase() : key;
   }
@@ -352,6 +408,7 @@ export class PortfolioPool {
   }
 
   nextCar() {
+    this.hasUserPickedCar = true;
     this.hostCarTypeIndex = (this.hostCarTypeIndex + 1) % CAR_TYPES.length;
     const { x, z } = this.hostCar.carBody.position;
     this.replaceCar(x, z, this.carYaw());
@@ -437,11 +494,14 @@ export class PortfolioPool {
 
     if (up) {
       if (this.forwardVelocity < 0) this.forwardVelocity = 0;
-      if (this.forwardVelocity < maxVelocity)
+      if (this.forwardVelocity < maxVelocity) {
+        const gearAccel = GEAR_ACCEL[Math.max(1, this.gear)] ?? 0.2;
+        const accel = this.shiftTimer > 0 ? 0.08 : gearAccel;
         this.forwardVelocity = Math.min(
-          this.forwardVelocity + 0.5 * f,
+          this.forwardVelocity + accel * f,
           maxVelocity
         );
+      }
       thrusting = true;
     }
     if (down) {
@@ -487,7 +547,8 @@ export class PortfolioPool {
     );
 
     this.hostCar.drive(this.forwardVelocity, this.rightVelocity);
-    this.sound.setEngine(this.forwardVelocity / maxVelocity, thrusting);
+    const rpm = this.updateTransmission(delta, maxVelocity);
+    this.sound.setEngine(rpm, thrusting, this.shiftTimer > 0);
 
     const speed = this.hostCar.speed;
     const skidding =
@@ -503,6 +564,51 @@ export class PortfolioPool {
     if (skidding || (up && speed > 1 && speed < 7 && Math.random() < 0.5)) {
       rearWheels.forEach((wheel) => this.dust.emit(wheel));
     }
+  }
+
+  private updateTransmission(delta: number, maxVelocity: number) {
+    if (this.shiftTimer > 0) this.shiftTimer = Math.max(0, this.shiftTimer - delta);
+
+    let label: string;
+    let rpm: number;
+
+    if (this.forwardVelocity < -1) {
+      if (this.gear !== -1) {
+        this.gear = -1;
+        this.sound.shift(false);
+      }
+      label = "R";
+      rpm = Math.min(Math.abs(this.forwardVelocity) / 40, 1) * 0.75;
+    } else {
+      if (this.gear < 1) this.gear = 1;
+      const ratio = Math.min(Math.max(this.forwardVelocity / maxVelocity, 0), 1);
+
+      if (this.gear < 4 && ratio > GEAR_MAX[this.gear]) {
+        this.gear += 1;
+        this.shiftTimer = 0.14;
+        this.sound.shift(true);
+      } else if (this.gear > 1 && ratio < GEAR_DOWN[this.gear]) {
+        this.gear -= 1;
+        this.sound.shift(false);
+      }
+
+      label = String(this.gear);
+      const low = GEAR_MAX[this.gear - 1];
+      const high = GEAR_MAX[this.gear];
+      const inGear = THREE.MathUtils.clamp(
+        (ratio - low) / (high - low),
+        0,
+        1
+      );
+      // 1st gear starts at idle; higher gears drop to ~32% RPM after upshift.
+      rpm = this.gear === 1 ? inGear : 0.32 + inGear * 0.68;
+    }
+
+    if (label !== this.lastGearLabel) {
+      this.lastGearLabel = label;
+      this.callbacks.onGear?.(label);
+    }
+    return rpm;
   }
 
   private forwardSpeed() {
@@ -572,11 +678,32 @@ export class PortfolioPool {
     this.world.step(1 / 60, delta, 5);
 
     this.hostCar.update();
-    if (this.playground.updateBallPosition()) this.scoreGoal();
+    const scored = this.playground.updateBallPosition();
+    if (scored) this.scoreGoal();
+    if (this.localBallTouch > 0 && this.localBallTouch === this.lastBallTouch) {
+      this.multiplayer.broadcastBall(
+        { ...this.playground.getBallState(), touchTime: this.localBallTouch },
+        timestamp ?? 0,
+        scored
+      );
+    }
     this.experienceBlocks.forEach((block) => block.updatePosition());
 
     this.drive(delta);
     this.dust.update(delta);
+    this.multiplayer.update(delta);
+    const { x, y, z } = this.hostCar.car.position;
+    this.multiplayer.broadcast(
+      {
+        x,
+        y,
+        z,
+        yaw: this.carYaw(),
+        carType: this.settings.carType,
+        joinedAt: this.joinedAt
+      },
+      timestamp ?? 0
+    );
 
     if (
       this.collectibles.update(this.timer.getElapsed(), this.hostCar.car.position)
@@ -638,7 +765,9 @@ export class PortfolioPool {
     document.removeEventListener("keyup", this.onKeyUp);
     window.removeEventListener("blur", this.onBlur);
     window.removeEventListener("resize", this.onResize);
+    this.playground.ballBody.removeEventListener("collide", this.onBallCollide);
     this.timer.dispose();
+    this.multiplayer.dispose();
     this.hostCar.dispose();
     this.catSection.dispose();
     this.sound.dispose();

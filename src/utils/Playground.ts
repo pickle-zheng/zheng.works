@@ -191,7 +191,39 @@ export class Playground {
         this.ball.quaternion.z,
         this.ball.quaternion.w
       );
+      this.ballBody.previousPosition.copy(this.ballBody.position);
+      this.ballBody.interpolatedPosition.copy(this.ballBody.position);
     }
     return goal;
+  }
+
+  getBallState() {
+    const p = this.ballBody.position;
+    const v = this.ballBody.velocity;
+    return { x: p.x, y: p.y, z: p.z, vx: v.x, vy: v.y, vz: v.z };
+  }
+
+  applyBallState(state: {
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+  }) {
+    const p = this.ballBody.position;
+    const dx = state.x - p.x;
+    const dy = state.y - p.y;
+    const dz = state.z - p.z;
+    const distSq = dx * dx + dy * dy + dz * dz;
+    if (distSq > 16) {
+      p.set(state.x, state.y, state.z);
+      this.ballBody.previousPosition.copy(p);
+      this.ballBody.interpolatedPosition.copy(p);
+    } else {
+      p.set(p.x + dx * 0.4, p.y + dy * 0.4, p.z + dz * 0.4);
+    }
+    this.ballBody.velocity.set(state.vx, state.vy, state.vz);
+    this.ballBody.wakeUp();
   }
 }

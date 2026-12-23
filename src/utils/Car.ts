@@ -23,7 +23,7 @@ export const CAR_SPECS: Record<CarType, CarSpec> = {
     bodyHeight: 0.4,
     wheelHeight: -0.5,
     bodyOffset: -0.2,
-    maxVelocity: 60,
+    maxVelocity: 95,
     turning: 0.25
   },
   sedan: {
@@ -32,7 +32,7 @@ export const CAR_SPECS: Record<CarType, CarSpec> = {
     bodyHeight: 0.3,
     wheelHeight: -0.4,
     bodyOffset: -0.2,
-    maxVelocity: 80,
+    maxVelocity: 120,
     turning: 0.2
   },
   jeep: {
@@ -41,7 +41,7 @@ export const CAR_SPECS: Record<CarType, CarSpec> = {
     bodyHeight: 0.5,
     wheelHeight: -0.6,
     bodyOffset: -0.35,
-    maxVelocity: 50,
+    maxVelocity: 80,
     turning: 0.35
   },
   supercar: {
@@ -50,7 +50,7 @@ export const CAR_SPECS: Record<CarType, CarSpec> = {
     bodyHeight: 0.25,
     wheelHeight: -0.35,
     bodyOffset: -0.18,
-    maxVelocity: 115,
+    maxVelocity: 165,
     turning: 0.12
   }
 };
@@ -113,7 +113,7 @@ export class Car {
     this.car.quaternion.copy(rotation);
 
     if (carType === "supercar") {
-      const supercar = this.createSupercarMesh(color);
+      const supercar = Car.createSupercarMesh(color);
       supercar.position.y = bodyOffset;
       supercar.add(this.createInterior());
       this.car.add(supercar);
@@ -328,7 +328,7 @@ export class Car {
     Object.values(this.wheelMeshes).forEach(disposeObject);
   }
 
-  createSupercarMesh(bodyColor: number) {
+  static createSupercarMesh(bodyColor: number) {
     const group = new THREE.Group();
 
     const paintMat = new THREE.MeshPhysicalMaterial({
@@ -354,7 +354,6 @@ export class Car {
     });
     const headlightMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
     const taillightMat = new THREE.MeshBasicMaterial({ color: 0xff1e27 });
-    this.glowMaterials.push(headlightMat, taillightMat);
     const exhaustMat = new THREE.MeshStandardMaterial({
       color: 0x9ca3af,
       metalness: 0.8,
@@ -604,6 +603,109 @@ export class Car {
     }
 
     return interior;
+  }
+}
+
+export class RemoteCar {
+  group = new THREE.Group();
+  carType: CarType;
+  private scene: THREE.Scene;
+  private targetPos = new THREE.Vector3();
+  private targetYaw = 0;
+  private currentYaw = 0;
+  private disposed = false;
+
+  constructor(
+    scene: THREE.Scene,
+    carType: CarType,
+    loaderManager: THREE.LoadingManager,
+    x: number,
+    y: number,
+    z: number,
+    yaw: number
+  ) {
+    this.scene = scene;
+    this.carType = carType;
+    this.targetPos.set(x, y, z);
+    this.targetYaw = yaw;
+    this.currentYaw = yaw;
+    this.group.position.set(x, y, z);
+    this.group.rotation.y = yaw;
+
+    const { color, wheelHeight, bodyOffset } = CAR_SPECS[carType];
+
+    if (carType === "supercar") {
+      const supercar = Car.createSupercarMesh(color);
+      supercar.position.y = bodyOffset;
+      this.group.add(supercar);
+    } else {
+      loadModel(carType, loaderManager).then((template) => {
+        if (this.disposed) return;
+        const obj = template.clone();
+        obj.traverse((child) => {
+          if (!(child instanceof THREE.Mesh)) return;
+          child.userData.shared = true;
+          child.castShadow = true;
+          child.receiveShadow = true;
+          const name = child.name;
+          if (name.includes("body"))
+            child.material = new THREE.MeshStandardMaterial({ color });
+          else if (name.includes("headlight"))
+            child.material = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+          else if (name.includes("taillight"))
+            child.material = new THREE.MeshBasicMaterial({ color: 0xff1e27 });
+          else if (name.includes("window"))
+            child.material = new THREE.MeshPhysicalMaterial({
+              metalness: 0,
+              roughness: 0.1,
+              transmission: 0.85,
+              transparent: true,
+              opacity: 0.45,
+              color: 0xffffff
+            });
+          else
+            child.material = new THREE.MeshStandardMaterial({
+              color: 0x3f3f46
+            });
+        });
+        obj.position.y = bodyOffset;
+        this.group.add(obj);
+      });
+    }
+
+    const wheelMat = new THREE.MeshLambertMaterial({ color: 0x111111 });
+    (Object.keys(WHEEL_OFFSETS) as WheelId[]).forEach((id) => {
+      const front = id === "LF" || id === "RF";
+      const geo = new THREE.CylinderGeometry(0.22, 0.22, front ? 0.2 : 0.25, 16);
+      geo.rotateZ(Math.PI / 2);
+      const wheel = new THREE.Mesh(geo, wheelMat);
+      wheel.castShadow = true;
+      wheel.position.set(WHEEL_OFFSETS[id].x, wheelHeight, WHEEL_OFFSETS[id].z);
+      this.group.add(wheel);
+    });
+
+    this.scene.add(this.group);
+  }
+
+  setTarget(x: number, y: number, z: number, yaw: number) {
+    this.targetPos.set(x, y, z);
+    this.targetYaw = yaw;
+  }
+
+  update(delta: number) {
+    const t = Math.min(1, delta * 12);
+    this.group.position.lerp(this.targetPos, t);
+    let diff = this.targetYaw - this.currentYaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    this.currentYaw += diff * t;
+    this.group.rotation.y = this.currentYaw;
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.scene.remove(this.group);
+    disposeObject(this.group);
   }
 }
 

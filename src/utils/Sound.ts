@@ -67,25 +67,43 @@ export class Sound {
     }
   }
 
-  // speedRatio is 0..1 of the car's top speed.
-  setEngine(speedRatio: number, throttle: boolean) {
+  // rpm is 0..1 within the current gear.
+  setEngine(rpm: number, throttle: boolean, shifting = false) {
     if (!this.ctx || !this.engineGain || !this.engineFilter) return;
     const t = this.ctx.currentTime;
-    const ratio = Math.min(Math.abs(speedRatio), 1);
-    const freq = 45 + ratio * 130;
+    const r = Math.min(Math.max(rpm, 0), 1);
+    const freq = 42 + r * 145;
     this.engineOscillators.forEach((osc) =>
-      osc.frequency.setTargetAtTime(freq, t, 0.08)
+      osc.frequency.setTargetAtTime(freq, t, shifting ? 0.04 : 0.06)
     );
     this.engineFilter.frequency.setTargetAtTime(
-      350 + ratio * 1400 + (throttle ? 300 : 0),
+      shifting ? 280 : 320 + r * 1500 + (throttle ? 320 : 0),
       t,
-      0.1
+      0.06
     );
     this.engineGain.gain.setTargetAtTime(
-      0.05 + ratio * 0.12 + (throttle ? 0.04 : 0),
+      shifting ? 0.04 : 0.05 + r * 0.13 + (throttle ? 0.04 : 0),
       t,
-      0.1
+      0.05
     );
+  }
+
+  // Subtle exhaust/clutch thump on gear changes.
+  shift(upshift: boolean) {
+    if (!this.ctx || !this.master || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = upshift ? 240 : 180;
+    filter.Q.value = 1.8;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(upshift ? 0.22 : 0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    noise.connect(filter).connect(gain).connect(this.master);
+    noise.start(now);
+    noise.stop(now + 0.1);
   }
 
   // strength is roughly the impact velocity in m/s.
