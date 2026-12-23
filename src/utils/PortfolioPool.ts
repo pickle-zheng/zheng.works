@@ -327,9 +327,7 @@ export class PortfolioPool {
 
   private onBallCollide = (event: { body: CANNON.Body }) => {
     const body = event.body;
-    const isHostCar =
-      body === this.hostCar.carBody ||
-      Object.values(this.hostCar.wheelBodies).includes(body);
+    const isHostCar = body === this.hostCar.carBody;
     if (!isHostCar) return;
     const now = Date.now();
     this.localBallTouch = now;

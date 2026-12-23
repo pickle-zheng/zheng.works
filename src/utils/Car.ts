@@ -62,12 +62,26 @@ const WHEEL_OFFSETS = {
   RB: { x: 0.5, z: 0.6 }
 } as const;
 type WheelId = keyof typeof WHEEL_OFFSETS;
+const WHEEL_ORDER: WheelId[] = ["LF", "RF", "LB", "RB"];
+
+// RaycastVehicle rally setup. The world uses gravity -50 (5x Earth), so
+// suspension stiffness is scaled up compared to cannon-es demo values.
+const WHEEL_RADIUS = 0.22;
+const SUSP_REST_LENGTH = 0.32;
+const SUSP_STIFFNESS = 140;
+const SUSP_TRAVEL = 0.2;
+const MAX_STEER_ANGLE = 0.55; // radians at full lock, low speed
+const FRONT_FRICTION_SLIP = 1.9; // lateral grip: front bites, pulls through corners
+const REAR_FRICTION_SLIP = 1.15; // rear breaks loose first -> rally oversteer
+const ROLL_INFLUENCE = 0.07; // low = composure; higher = more body roll / tip
 
 const UP = new THREE.Vector3(0, 1, 0);
 const CANNON_UP = new CANNON.Vec3(0, 1, 0);
 const _localUp = new CANNON.Vec3();
 const _rightingTorque = new CANNON.Vec3();
-const _carRight = new THREE.Vector3();
+const _carForward = new THREE.Vector3();
+const _cannonFwd = new CANNON.Vec3();
+const _velAtPoint = new CANNON.Vec3();
 
 // Loaded OBJ templates are shared between every Car of the same type, so their
 // geometry is flagged and must never be disposed with an individual car.
@@ -90,9 +104,8 @@ export class Car {
   world: CANNON.World;
   carBody: CANNON.Body;
   wheelMeshes: Record<WheelId, THREE.Mesh>;
-  wheelBodies: Record<WheelId, CANNON.Body>;
-  constraints: Record<WheelId, CANNON.HingeConstraint>;
-  rearWheelMaterial: CANNON.Material;
+  vehicle: CANNON.RaycastVehicle;
+  rideY: number;
   headlights: THREE.SpotLight[] = [];
   glowMaterials: THREE.MeshBasicMaterial[] = [];
   disposed = false;
@@ -110,11 +123,13 @@ export class Car {
     this.carType = carType;
     this.spec = CAR_SPECS[carType];
     const { color, mass, bodyHeight, wheelHeight, bodyOffset } = this.spec;
+    // Chassis height when the suspension settles at equilibrium length.
+    this.rideY = 0.31 - wheelHeight;
 
     const rotation = new THREE.Quaternion().setFromAxisAngle(UP, yaw);
 
     this.car = new THREE.Group();
-    this.car.position.copy(position);
+    this.car.position.set(position.x, this.rideY, position.z);
     this.car.quaternion.copy(rotation);
 
     if (carType === "supercar") {
@@ -188,27 +203,23 @@ export class Car {
 
     this.scene.add(this.car);
 
-    this.carBody = new CANNON.Body({ mass, angularDamping: 0.08 });
+    this.carBody = new CANNON.Body({
+      mass,
+      angularDamping: 0.12,
+      linearDamping: 0.04
+    });
     this.carBody.addShape(new CANNON.Box(new CANNON.Vec3(0.6, bodyHeight, 1)));
-    this.carBody.position.set(position.x, position.y, position.z);
+    this.carBody.position.set(position.x, this.rideY, position.z);
     this.carBody.quaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
-    this.world.addBody(this.carBody);
 
-    const frontWheelMaterial = new CANNON.Material("frontWheelMaterial");
-    frontWheelMaterial.friction = 0.14;
-    frontWheelMaterial.restitution = 0.4;
-    this.rearWheelMaterial = new CANNON.Material("rearWheelMaterial");
-    this.rearWheelMaterial.friction = 0.09;
-    this.rearWheelMaterial.restitution = 0.4;
     const wheelMeshMaterial = new THREE.MeshLambertMaterial({
       color: 0x000000
     });
-
-    const makeWheel = (id: WheelId) => {
+    const makeWheelMesh = (id: WheelId) => {
       const front = id === "LF" || id === "RF";
       const geometry = new THREE.CylinderGeometry(
-        0.22,
-        0.22,
+        WHEEL_RADIUS,
+        WHEEL_RADIUS,
         front ? 0.2 : 0.25,
         20
       );
@@ -217,79 +228,132 @@ export class Car {
       mesh.castShadow = true;
       const offset = WHEEL_OFFSETS[id];
       mesh.position
-        .set(offset.x, 0, offset.z)
+        .set(offset.x, wheelHeight, offset.z)
         .applyQuaternion(rotation)
-        .add(position);
+        .add(new THREE.Vector3(position.x, this.rideY, position.z));
       mesh.quaternion.copy(rotation);
       this.scene.add(mesh);
-
-      const body = new CANNON.Body({
-        mass: front ? 500 : 600,
-        material: front ? frontWheelMaterial : this.rearWheelMaterial
-      });
-      body.addShape(new CANNON.Sphere(0.22));
-      body.position.set(mesh.position.x, mesh.position.y, mesh.position.z);
-      body.quaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
-      this.world.addBody(body);
-
-      const constraint = new CANNON.HingeConstraint(this.carBody, body, {
-        pivotA: new CANNON.Vec3(offset.x, wheelHeight, offset.z),
-        axisA: new CANNON.Vec3(1, 0, 0),
-        maxForce: 1e6
-      });
-      this.world.addConstraint(constraint);
-      return { mesh, body, constraint };
+      return mesh;
+    };
+    this.wheelMeshes = {
+      LF: makeWheelMesh("LF"),
+      RF: makeWheelMesh("RF"),
+      LB: makeWheelMesh("LB"),
+      RB: makeWheelMesh("RB")
     };
 
-    const LF = makeWheel("LF");
-    const RF = makeWheel("RF");
-    const LB = makeWheel("LB");
-    const RB = makeWheel("RB");
-    this.wheelMeshes = { LF: LF.mesh, RF: RF.mesh, LB: LB.mesh, RB: RB.mesh };
-    this.wheelBodies = { LF: LF.body, RF: RF.body, LB: LB.body, RB: RB.body };
-    this.constraints = {
-      LF: LF.constraint,
-      RF: RF.constraint,
-      LB: LB.constraint,
-      RB: RB.constraint
-    };
-    // rear wheel drive
-    this.constraints.LB.enableMotor();
-    this.constraints.RB.enableMotor();
+    // Rally vehicle: sprung wheels via raycasts, AWD, split frictionSlip so
+    // the front axle pulls through corners while the rear steps out.
+    // Chassis frame matches the visual mesh (forward = local -Z); cannon-es
+    // derives its friction-forward from right x up, which is also -Z here.
+    this.vehicle = new CANNON.RaycastVehicle({
+      chassisBody: this.carBody,
+      indexRightAxis: 0,
+      indexUpAxis: 1,
+      indexForwardAxis: 2
+    });
+    WHEEL_ORDER.forEach((id) => {
+      const front = id === "LF" || id === "RF";
+      const offset = WHEEL_OFFSETS[id];
+      this.vehicle.addWheel({
+        radius: WHEEL_RADIUS,
+        directionLocal: new CANNON.Vec3(0, -1, 0),
+        axleLocal: new CANNON.Vec3(-1, 0, 0),
+        // Mount above the resting wheel centre so ride height and stance
+        // match the old hinge setup; suspension compresses from here.
+        chassisConnectionPointLocal: new CANNON.Vec3(
+          offset.x,
+          wheelHeight + 0.22,
+          offset.z
+        ),
+        suspensionStiffness: SUSP_STIFFNESS,
+        suspensionRestLength: SUSP_REST_LENGTH,
+        maxSuspensionTravel: SUSP_TRAVEL,
+        frictionSlip: front ? FRONT_FRICTION_SLIP : REAR_FRICTION_SLIP,
+        dampingRelaxation: 2.8,
+        dampingCompression: 5,
+        rollInfluence: ROLL_INFLUENCE,
+        maxSuspensionForce: 100000,
+        isFrontWheel: front
+      });
+    });
+    this.vehicle.addToWorld(this.world);
   }
 
   drive(motorSpeed: number, steer: number, handbrake = false, powerDrift = false) {
-    // Power drift spins the rear wheels faster than rolling speed to break
-    // traction under throttle; the handbrake instead locks them entirely.
-    const rearMotorSpeed = handbrake
-      ? 0
-      : powerDrift
-        ? motorSpeed * 1.35
-        : motorSpeed;
-    this.constraints.LB.setMotorSpeed(rearMotorSpeed);
-    this.constraints.RB.setMotorSpeed(rearMotorSpeed);
-    this.constraints.LF.axisA.z = steer;
-    this.constraints.RF.axisA.z = steer;
+    const wheels = this.vehicle.wheelInfos;
 
-    // Handbrake and power drift both drop rear grip and yaw the tail out when
-    // steering at speed. Counter-steering applies opposite torque, which
-    // catches the tail and lets you hold the drift angle.
-    this.rearWheelMaterial.friction = handbrake
-      ? 0.02
-      : powerDrift
-        ? 0.03
-        : 0.09;
+    // Current forward speed (mesh-forward is local -Z), used for both the
+    // speed-sensitive steering lock and the engine speed controller below.
+    _cannonFwd.set(0, 0, -1);
+    this.carBody.vectorToWorldFrame(_cannonFwd, _cannonFwd);
+    const fwdSpeed = this.carBody.velocity.dot(_cannonFwd);
+
+    // Steering: our steer is +right; cannon-es steering values are +left.
+    // Full lock is only for low speed — tapering it at speed prevents the
+    // instant spin-outs a rally car avoids with alignment and tire limits.
+    const steerNorm = THREE.MathUtils.clamp(steer / this.spec.turning, -1, 1);
+    const topSpeed = this.spec.maxVelocity * WHEEL_RADIUS;
+    const speedRatio = THREE.MathUtils.clamp(Math.abs(fwdSpeed) / topSpeed, 0, 1);
+    const steerAngle = -steerNorm * MAX_STEER_ANGLE * (1 - speedRatio * 0.78);
+    this.vehicle.setSteeringValue(steerAngle, 0);
+    this.vehicle.setSteeringValue(steerAngle, 1);
+
+    // Per-axle grip. Handbrake/power drift slash rear grip so the back end
+    // steps out; the front axle keeps biting to pull the car around. If the
+    // car is already rotating very fast, rear grip comes back so the slide
+    // stays a drift instead of becoming a spin.
+    const yawVelNow = this.carBody.angularVelocity.y;
+    const spinningFast = Math.abs(yawVelNow) > 1.7;
+    const frontSlip = powerDrift ? 2.1 : FRONT_FRICTION_SLIP;
+    const rearSlip = handbrake
+      ? 0.22
+      : powerDrift && !spinningFast
+        ? 0.5
+        : REAR_FRICTION_SLIP;
+    wheels[0].frictionSlip = frontSlip;
+    wheels[1].frictionSlip = frontSlip;
+    wheels[2].frictionSlip = rearSlip;
+    wheels[3].frictionSlip = rearSlip;
+
+    if (handbrake) {
+      // Lock the rear wheels: no engine force, strong brake impulse.
+      WHEEL_ORDER.forEach((_, i) => {
+        this.vehicle.applyEngineForce(0, i);
+        this.vehicle.setBrake(i >= 2 ? 90 : 0, i);
+      });
+    } else {
+      // AWD engine force with a simple speed controller: motorSpeed is in
+      // rad/s-equivalent units, so the target road speed is motorSpeed * r.
+      const desiredSpeed = motorSpeed * WHEEL_RADIUS * (powerDrift ? 1.25 : 1);
+      const accel = THREE.MathUtils.clamp(
+        (desiredSpeed - fwdSpeed) * 1.1,
+        -20,
+        20
+      );
+      const totalForce = this.carBody.mass * accel;
+      const frontEach = totalForce * 0.2; // 40% front / 60% rear (AWD rally split)
+      const rearEach = totalForce * 0.3 * (powerDrift ? 1.4 : 1);
+      this.vehicle.applyEngineForce(frontEach, 0);
+      this.vehicle.applyEngineForce(frontEach, 1);
+      this.vehicle.applyEngineForce(rearEach, 2);
+      this.vehicle.applyEngineForce(rearEach, 3);
+      WHEEL_ORDER.forEach((_, i) => this.vehicle.setBrake(0, i));
+    }
+
+    // Handbrake and power drift also yaw the tail out when steering at speed.
+    // Counter-steering applies opposite torque, which catches the tail and
+    // lets you hold the drift angle.
     if ((handbrake || powerDrift) && Math.abs(steer) > 0.01) {
       const speed = this.speed;
       if (speed > 3) {
-        const kick = powerDrift && !handbrake ? 0.15 : 0.45;
+        const kick = powerDrift && !handbrake ? 0.1 : 0.45;
         // Full kick to initiate rotation; much gentler when counter-steering
         // against the current rotation so the assist catches instead of
         // spinning the car the other way, and off entirely once the car is
         // already rotating fast so sustained lock can't spin it out.
-        const yawVel = this.carBody.angularVelocity.y;
-        const catching = -steer * yawVel < 0;
-        const capped = !catching && Math.abs(yawVel) > 1.8;
+        const catching = -steer * yawVelNow < 0;
+        const capped = !catching && Math.abs(yawVelNow) > 1.8;
         const factor = capped ? 0 : catching ? 0.3 : 1;
         this.carBody.torque.y -=
           steer * Math.min(speed, 25) * this.carBody.mass * kick * factor;
@@ -311,15 +375,14 @@ export class Car {
       body.angularVelocity.setZero();
       body.wakeUp();
     };
-    place(this.carBody, position);
-    (Object.keys(this.wheelBodies) as WheelId[]).forEach((id) => {
-      const offset = WHEEL_OFFSETS[id];
-      place(
-        this.wheelBodies[id],
-        new THREE.Vector3(offset.x, 0, offset.z)
-          .applyQuaternion(rotation)
-          .add(position)
-      );
+    place(
+      this.carBody,
+      new THREE.Vector3(position.x, this.rideY, position.z)
+    );
+    this.vehicle.wheelInfos.forEach((wheel) => {
+      wheel.rotation = 0;
+      wheel.deltaRotation = 0;
+      wheel.steering = 0;
     });
     this.drive(0, 0);
     this.update();
@@ -329,19 +392,24 @@ export class Car {
     return this.carBody.velocity.length();
   }
 
-  // Drives the engine/gearbox sound: signed spin of the driven rear wheels
-  // around the car's axle, in the same units as the hinge motor speed.
-  // Positive means rolling forward (forward is -Z, so forward roll spins
-  // the wheels around the car's -X axis).
+  // Drives the engine/gearbox sound: rear wheels' rolling speed divided by
+  // wheel radius, in the same rad/s-equivalent units the gearbox expects.
+  // Positive = rolling forward (local -Z).
   get wheelSpeed() {
-    _carRight.set(1, 0, 0).applyQuaternion(this.car.quaternion);
-    const spin = (body: CANNON.Body) =>
-      -(
-        body.angularVelocity.x * _carRight.x +
-        body.angularVelocity.y * _carRight.y +
-        body.angularVelocity.z * _carRight.z
+    _carForward.set(0, 0, -1).applyQuaternion(this.car.quaternion);
+    const rolling = (index: number) => {
+      const wheel = this.vehicle.wheelInfos[index];
+      this.carBody.getVelocityAtWorldPoint(
+        wheel.chassisConnectionPointWorld,
+        _velAtPoint
       );
-    return (spin(this.wheelBodies.LB) + spin(this.wheelBodies.RB)) / 2;
+      const forwardVel =
+        _velAtPoint.x * _carForward.x +
+        _velAtPoint.y * _carForward.y +
+        _velAtPoint.z * _carForward.z;
+      return forwardVel / WHEEL_RADIUS;
+    };
+    return (rolling(2) + rolling(3)) / 2;
   }
 
   setNight(night: boolean) {
@@ -362,20 +430,15 @@ export class Car {
     const { interpolatedPosition: p, interpolatedQuaternion: q } = this.carBody;
     this.car.position.set(p.x, p.y, p.z);
     this.car.quaternion.set(q.x, q.y, q.z, q.w);
-    (Object.keys(this.wheelBodies) as WheelId[]).forEach((id) => {
-      const body = this.wheelBodies[id];
+    // Refresh wheel transforms from the current chassis pose (the vehicle's
+    // pre-step update leaves them one step stale), then copy to the meshes
+    // so suspension compression and steering are visible.
+    WHEEL_ORDER.forEach((id, i) => {
+      this.vehicle.updateWheelTransform(i);
+      const wt = this.vehicle.getWheelTransformWorld(i);
       const mesh = this.wheelMeshes[id];
-      mesh.position.set(
-        body.interpolatedPosition.x,
-        body.interpolatedPosition.y,
-        body.interpolatedPosition.z
-      );
-      mesh.quaternion.set(
-        body.interpolatedQuaternion.x,
-        body.interpolatedQuaternion.y,
-        body.interpolatedQuaternion.z,
-        body.interpolatedQuaternion.w
-      );
+      mesh.position.set(wt.position.x, wt.position.y, wt.position.z);
+      mesh.quaternion.set(wt.quaternion.x, wt.quaternion.y, wt.quaternion.z, wt.quaternion.w);
     });
   }
 
@@ -383,9 +446,7 @@ export class Car {
     this.disposed = true;
     this.scene.remove(this.car);
     Object.values(this.wheelMeshes).forEach((mesh) => this.scene.remove(mesh));
-    Object.values(this.constraints).forEach((c) => this.world.removeConstraint(c));
-    Object.values(this.wheelBodies).forEach((b) => this.world.removeBody(b));
-    this.world.removeBody(this.carBody);
+    this.vehicle.removeFromWorld(this.world);
     disposeObject(this.car);
     Object.values(this.wheelMeshes).forEach(disposeObject);
   }
