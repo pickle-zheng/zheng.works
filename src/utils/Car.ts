@@ -241,7 +241,7 @@ export class Car {
     }
 
     for (const side of [-0.5, 0.5]) {
-      const headlight = new THREE.SpotLight(0xffffff, 0, 45);
+      const headlight = new THREE.SpotLight(0xffffff, 10, 45);
       const target = new THREE.Object3D();
       target.position.set(side, -0.3, -100);
       headlight.position.set(side, -0.2, -0.5);
@@ -490,7 +490,7 @@ export class Car {
     this.isNight = night;
     // Toggling visibility would change the light count and recompile every material.
     this.headlights.forEach((light) => {
-      light.intensity = night ? 18 : 0;
+      light.intensity = night ? 18 : 10;
     });
     this.syncTaillights();
   }
