@@ -64,6 +64,13 @@ export class Car {
         wheelConstraintHeight = -0.6;
         bodyHeightOffset = -0.35;
         break;
+      case "supercar":
+        carBodyColor = 0xe11d2e;
+        carMass = 420;
+        carBodyHeight = 0.25;
+        wheelConstraintHeight = -0.35;
+        bodyHeightOffset = -0.18;
+        break;
       default:
         carBodyColor = 0x9e0059;
         carMass = 500;
@@ -73,53 +80,61 @@ export class Car {
     }
 
     this.car = new THREE.Group();
-    const loader = new OBJLoader(loaderManager);
+    if (this.carType === "supercar") {
+      const supercarObj = this.createSupercarMesh(carBodyColor);
+      supercarObj.position.y = bodyHeightOffset;
+      supercarObj.add(this.createInterior());
+      this.car.add(supercarObj);
+    } else {
+      const loader = new OBJLoader(loaderManager);
 
-    loader.load(`/models/${this.carType}.obj`, (obj) => {
-      obj.children.forEach((mesh) => {
-        mesh.receiveShadow = true;
-        mesh.castShadow = true;
-        if (mesh.name.includes("body"))
-          // @ts-ignore
-          mesh.material = new THREE.MeshPhysicalMaterial({
-            metalness: 0,
-            roughness: 1,
-            reflectivity: 0.2,
-            color: carBodyColor
-          });
-        if (mesh.name.includes("wheel"))
-          // @ts-ignore
-          mesh.material = new THREE.MeshLambertMaterial({
-            color: 0x000000
-          });
-        if (mesh.name.includes("headlight"))
-          // @ts-ignore
-          mesh.material = new THREE.MeshLambertMaterial({
-            color: 0xfafd0f
-          });
-        if (mesh.name.includes("taillight"))
-          // @ts-ignore
-          mesh.material = new THREE.MeshLambertMaterial({ color: 0xff0000 });
-        if (mesh.name.includes("bumper"))
-          // @ts-ignore
-          mesh.material = new THREE.MeshStandardMaterial({ color: 0xffffff });
+      loader.load(`/models/${this.carType}.obj`, (obj) => {
+        obj.children.forEach((mesh) => {
+          mesh.receiveShadow = true;
+          mesh.castShadow = true;
+          if (mesh.name.includes("body"))
+            // @ts-ignore
+            mesh.material = new THREE.MeshPhysicalMaterial({
+              metalness: 0,
+              roughness: 1,
+              reflectivity: 0.2,
+              color: carBodyColor
+            });
+          if (mesh.name.includes("wheel"))
+            // @ts-ignore
+            mesh.material = new THREE.MeshLambertMaterial({
+              color: 0x000000
+            });
+          if (mesh.name.includes("headlight"))
+            // @ts-ignore
+            mesh.material = new THREE.MeshLambertMaterial({
+              color: 0xfafd0f
+            });
+          if (mesh.name.includes("taillight"))
+            // @ts-ignore
+            mesh.material = new THREE.MeshLambertMaterial({ color: 0xff0000 });
+          if (mesh.name.includes("bumper"))
+            // @ts-ignore
+            mesh.material = new THREE.MeshStandardMaterial({ color: 0xffffff });
 
-        if (mesh.name.includes("window"))
-          // @ts-ignore
-          mesh.material = new THREE.MeshPhysicalMaterial({
-            metalness: 0,
-            roughness: 0.1,
-            transmission: 1,
-            reflectivity: 0.5,
-            envMapIntensity: 1,
-            clearcoat: 0.2,
-            clearcoatRoughness: 0.1,
-            color: 0xffffff
-          });
+          if (mesh.name.includes("window"))
+            // @ts-ignore
+            mesh.material = new THREE.MeshPhysicalMaterial({
+              metalness: 0,
+              roughness: 0.1,
+              transmission: 1,
+              reflectivity: 0.5,
+              envMapIntensity: 1,
+              clearcoat: 0.2,
+              clearcoatRoughness: 0.1,
+              color: 0xffffff
+            });
+        });
+        obj.position.y = bodyHeightOffset;
+        obj.add(this.createInterior());
+        this.car.add(obj);
       });
-      obj.position.y = bodyHeightOffset;
-      this.car.add(obj);
-    });
+    }
 
     this.scene = scene;
     this.world = world;
@@ -403,6 +418,282 @@ export class Car {
       this.constraintLB.enableMotor();
       this.constraintRB.enableMotor();
     }
+  }
+
+  createSupercarMesh(bodyColor: number) {
+    const group = new THREE.Group();
+
+    const paintMat = new THREE.MeshPhysicalMaterial({
+      color: bodyColor,
+      metalness: 0.35,
+      roughness: 0.2,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.1
+    });
+    const carbonMat = new THREE.MeshStandardMaterial({
+      color: 0x16161a,
+      roughness: 0.45,
+      metalness: 0.25
+    });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      metalness: 0,
+      roughness: 0.08,
+      transmission: 0.85,
+      transparent: true,
+      opacity: 0.45,
+      clearcoat: 0.4,
+      color: 0xdbeafe
+    });
+    const headlightMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    const taillightMat = new THREE.MeshBasicMaterial({ color: 0xff1e27 });
+    const exhaustMat = new THREE.MeshStandardMaterial({
+      color: 0x9ca3af,
+      metalness: 0.8,
+      roughness: 0.2
+    });
+
+    const addPart = (
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      x: number,
+      y: number,
+      z: number,
+      rx = 0,
+      ry = 0,
+      rz = 0
+    ) => {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(x, y, z);
+      mesh.rotation.set(rx, ry, rz);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+      return mesh;
+    };
+
+    // Low-slung main chassis
+    addPart(new THREE.BoxGeometry(1.24, 0.26, 2.22), paintMat, 0, 0.0, 0.02);
+
+    // Sculpted sloped nose
+    addPart(
+      new THREE.BoxGeometry(1.18, 0.16, 0.72),
+      paintMat,
+      0,
+      0.07,
+      -0.76,
+      0.16
+    );
+
+    // Front splitter & side skirts (carbon)
+    addPart(new THREE.BoxGeometry(1.28, 0.05, 0.3), carbonMat, 0, -0.13, -1.04);
+    addPart(new THREE.BoxGeometry(0.06, 0.06, 1.5), carbonMat, -0.63, -0.12, 0);
+    addPart(new THREE.BoxGeometry(0.06, 0.06, 1.5), carbonMat, 0.63, -0.12, 0);
+
+    // Side air intakes
+    addPart(new THREE.BoxGeometry(0.08, 0.16, 0.5), carbonMat, -0.61, 0.02, 0.25);
+    addPart(new THREE.BoxGeometry(0.08, 0.16, 0.5), carbonMat, 0.61, 0.02, 0.25);
+
+    // Rear engine deck & louvres
+    addPart(new THREE.BoxGeometry(1.18, 0.14, 0.78), paintMat, 0, 0.17, 0.72);
+    for (let i = 0; i < 3; i++) {
+      addPart(
+        new THREE.BoxGeometry(0.68, 0.03, 0.11),
+        carbonMat,
+        0,
+        0.245,
+        0.5 + i * 0.18,
+        -0.15
+      );
+    }
+
+    // Cabin roof & A/B pillars
+    addPart(new THREE.BoxGeometry(0.86, 0.06, 0.66), paintMat, 0, 0.45, -0.02);
+    // Windshield
+    addPart(
+      new THREE.BoxGeometry(0.88, 0.03, 0.48),
+      glassMat,
+      0,
+      0.32,
+      -0.46,
+      0.58
+    );
+    // Side windows
+    addPart(new THREE.BoxGeometry(0.03, 0.24, 0.74), glassMat, -0.46, 0.31, -0.05);
+    addPart(new THREE.BoxGeometry(0.03, 0.24, 0.74), glassMat, 0.46, 0.31, -0.05);
+    // Rear cabin glass
+    addPart(
+      new THREE.BoxGeometry(0.84, 0.03, 0.34),
+      glassMat,
+      0,
+      0.36,
+      0.36,
+      -0.52
+    );
+
+    // Rear wing / spoiler
+    addPart(new THREE.BoxGeometry(1.26, 0.04, 0.22), carbonMat, 0, 0.44, 0.96, 0.08);
+    addPart(new THREE.BoxGeometry(0.04, 0.14, 0.24), paintMat, -0.63, 0.43, 0.96);
+    addPart(new THREE.BoxGeometry(0.04, 0.14, 0.24), paintMat, 0.63, 0.43, 0.96);
+    addPart(new THREE.BoxGeometry(0.05, 0.22, 0.12), carbonMat, -0.34, 0.33, 0.95);
+    addPart(new THREE.BoxGeometry(0.05, 0.22, 0.12), carbonMat, 0.34, 0.33, 0.95);
+
+    // Sharp LED headlights
+    addPart(new THREE.BoxGeometry(0.28, 0.05, 0.08), headlightMat, -0.42, 0.05, -1.08, 0, 0.12);
+    addPart(new THREE.BoxGeometry(0.28, 0.05, 0.08), headlightMat, 0.42, 0.05, -1.08, 0, -0.12);
+
+    // Full-width LED taillight bar
+    addPart(new THREE.BoxGeometry(1.14, 0.05, 0.05), taillightMat, 0, 0.12, 1.12);
+
+    // Rear diffuser & quad exhaust tips
+    addPart(new THREE.BoxGeometry(1.12, 0.12, 0.12), carbonMat, 0, -0.09, 1.11);
+    for (const ex of [-0.36, -0.24, 0.24, 0.36]) {
+      addPart(
+        new THREE.CylinderGeometry(0.032, 0.032, 0.1, 8),
+        exhaustMat,
+        ex,
+        -0.08,
+        1.15,
+        Math.PI / 2
+      );
+    }
+
+    return group;
+  }
+
+  // Coordinates are in the OBJ model's space: forward is -z, driver sits on +x
+  // (right-hand drive). Only parts above beltY show through the windows.
+  createInterior() {
+    const cabins: {
+      [carType: string]: {
+        halfWidth: number;
+        beltY: number;
+        roofY: number;
+        frontZ: number;
+        rearZ: number;
+        rearBench: boolean;
+        upholstery: number;
+      };
+    } = {
+      pickup: {
+        halfWidth: 0.48,
+        beltY: 0.24,
+        roofY: 0.58,
+        frontZ: -0.38,
+        rearZ: 0.21,
+        rearBench: false,
+        upholstery: 0x4a3a2e
+      },
+      sedan: {
+        halfWidth: 0.44,
+        beltY: 0.19,
+        roofY: 0.6,
+        frontZ: -0.54,
+        rearZ: 0.7,
+        rearBench: true,
+        upholstery: 0x2c2c31
+      },
+      jeep: {
+        halfWidth: 0.49,
+        beltY: 0.21,
+        roofY: 0.68,
+        frontZ: -0.33,
+        rearZ: 0.96,
+        rearBench: true,
+        upholstery: 0x6b5338
+      },
+      supercar: {
+        halfWidth: 0.42,
+        beltY: 0.18,
+        roofY: 0.45,
+        frontZ: -0.45,
+        rearZ: 0.26,
+        rearBench: false,
+        upholstery: 0x991b1b
+      }
+    };
+    const cabin = cabins[this.carType] ?? cabins.pickup;
+    const { halfWidth, beltY, roofY, frontZ, rearZ } = cabin;
+
+    const interior = new THREE.Group();
+    const seatMaterial = new THREE.MeshLambertMaterial({
+      color: cabin.upholstery
+    });
+    const dashMaterial = new THREE.MeshLambertMaterial({ color: 0x1c1c1f });
+    const trimMaterial = new THREE.MeshLambertMaterial({ color: 0x0e0e10 });
+    const gaugeMaterial = new THREE.MeshBasicMaterial({ color: 0x4fd1ff });
+
+    const dash = new THREE.Mesh(
+      new THREE.BoxGeometry(halfWidth * 2, 0.1, 0.16),
+      dashMaterial
+    );
+    dash.position.set(0, beltY, frontZ + 0.08);
+    interior.add(dash);
+
+    const gauges = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.16, 0.04),
+      gaugeMaterial
+    );
+    gauges.position.set(halfWidth * 0.45, beltY + 0.051, frontZ + 0.1);
+    gauges.rotation.x = -Math.PI / 2 + 0.5;
+    interior.add(gauges);
+
+    const steeringWheel = new THREE.Mesh(
+      new THREE.TorusGeometry(0.075, 0.014, 6, 16),
+      trimMaterial
+    );
+    steeringWheel.position.set(halfWidth * 0.45, beltY + 0.09, frontZ + 0.2);
+    steeringWheel.rotation.x = -0.45;
+    interior.add(steeringWheel);
+
+    const steeringColumn = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.012, 0.012, 0.12, 6),
+      trimMaterial
+    );
+    steeringColumn.position.set(halfWidth * 0.45, beltY + 0.05, frontZ + 0.15);
+    steeringColumn.rotation.x = Math.PI / 2 - 0.45;
+    interior.add(steeringColumn);
+
+    const mirror = new THREE.Mesh(
+      new THREE.BoxGeometry(0.12, 0.03, 0.015),
+      trimMaterial
+    );
+    mirror.position.set(0, roofY - 0.06, frontZ + 0.05);
+    interior.add(mirror);
+
+    const addSeatBack = (x: number, z: number, width: number) => {
+      const back = new THREE.Mesh(
+        new THREE.BoxGeometry(width, 0.3, 0.06),
+        seatMaterial
+      );
+      back.position.set(x, beltY + 0.05, z);
+      back.rotation.x = 0.15;
+      interior.add(back);
+
+      const headrestCount = width > 0.4 ? 2 : 1;
+      for (let i = 0; i < headrestCount; i++) {
+        const headrest = new THREE.Mesh(
+          new THREE.BoxGeometry(0.14, 0.08, 0.05),
+          seatMaterial
+        );
+        const offset =
+          headrestCount === 2 ? (i === 0 ? -width / 4 : width / 4) : 0;
+        headrest.position.set(x + offset, beltY + 0.25, z + 0.03);
+        headrest.rotation.x = 0.15;
+        interior.add(headrest);
+      }
+    };
+
+    const frontSeatZ = cabin.rearBench
+      ? frontZ + (rearZ - frontZ) * 0.45
+      : rearZ - 0.08;
+    const seatX = halfWidth * 0.45;
+    addSeatBack(seatX, frontSeatZ, 0.26);
+    addSeatBack(-seatX, frontSeatZ, 0.26);
+    if (cabin.rearBench) {
+      addSeatBack(0, rearZ - 0.12, halfWidth * 1.7);
+    }
+
+    return interior;
   }
 
   addChaseCam(chaseCam: THREE.Object3D) {

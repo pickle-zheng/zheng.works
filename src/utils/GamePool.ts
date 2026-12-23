@@ -18,7 +18,7 @@ export class GamePool {
   hostCarTypeIndex: number;
   hostCarPosition: { x: number; y: number; z: number };
   typingStatus: boolean = false;
-  carTypes = ["pickup", "sedan", "jeep"];
+  carTypes = ["pickup", "sedan", "jeep", "supercar"];
   groundSize: { x: number; y: number };
   loaderManager: THREE.LoadingManager;
   userName: string;
@@ -308,6 +308,8 @@ export class GamePool {
             return { maxVelocity: 80, turning: 0.2 };
           case "jeep":
             return { maxVelocity: 50, turning: 0.35 };
+          case "supercar":
+            return { maxVelocity: 115, turning: 0.12 };
           default:
             return { maxVelocity: 60, turning: 0.2 };
         }
@@ -330,12 +332,12 @@ export class GamePool {
       }
       if (keyMap["a"] || keyMap["ArrowLeft"]) {
         if (rightVelocity > -getPerformance(hostCar.carType).turning)
-          rightVelocity -= 0.1;
+          rightVelocity -= 0.03;
         turning = true;
       }
       if (keyMap["d"] || keyMap["ArrowRight"]) {
         if (rightVelocity < getPerformance(hostCar.carType).turning)
-          rightVelocity += 0.1;
+          rightVelocity += 0.03;
         turning = true;
       }
       if (keyMap[" "]) {
@@ -394,10 +396,11 @@ export class GamePool {
         }
       }
       if (!turning) {
-        if (rightVelocity > getPerformance(hostCar.carType).turning) {
-          rightVelocity -= 0.05;
-        } else if (rightVelocity < -getPerformance(hostCar.carType).turning) {
-          rightVelocity += 0.05;
+        // Ease back to centre instead of snapping straight to 0
+        if (rightVelocity > 0.03) {
+          rightVelocity -= 0.03;
+        } else if (rightVelocity < -0.03) {
+          rightVelocity += 0.03;
         } else {
           rightVelocity = 0;
         }

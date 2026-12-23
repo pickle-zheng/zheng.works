@@ -20,7 +20,7 @@ export class PortFolioPool {
   hostCarTypeIndex: number;
   hostCarPosition: { x: number; y: number; z: number };
   typingStatus: boolean = false;
-  carTypes = ["pickup", "sedan", "jeep"];
+  carTypes = ["pickup", "sedan", "jeep", "supercar"];
   groundSize: { x: number; y: number };
   loaderManager: THREE.LoadingManager;
   constructor(canvasRef: RefObject<HTMLCanvasElement | null>, socket?: any) {
@@ -297,6 +297,12 @@ export class PortFolioPool {
     // const cannonDebugRenderer = new CannonDebugRenderer(this.scene, this.world);
 
     const v = new THREE.Vector3();
+    const carForward = new THREE.Vector3(0, 0, -1);
+    const smoothForward = new THREE.Vector3(0, 0, -1);
+    const chaseOffset = new THREE.Vector3();
+    const chaseLookAtTarget = new THREE.Vector3();
+    const smoothLookAt = new THREE.Vector3();
+    let chaseCam = false;
     let thrusting = false;
     let turning = false;
 
@@ -356,6 +362,8 @@ export class PortFolioPool {
             return { maxVelocity: 80, turning: 0.2 };
           case "jeep":
             return { maxVelocity: 50, turning: 0.35 };
+          case "supercar":
+            return { maxVelocity: 115, turning: 0.12 };
           default:
             return { maxVelocity: 60, turning: 0.2 };
         }
@@ -383,13 +391,13 @@ export class PortFolioPool {
       if (keyMap["a"] || keyMap["ArrowLeft"]) {
         playVideos();
         if (rightVelocity > -getPerformance(hostCar.carType).turning)
-          rightVelocity -= 0.1;
+          rightVelocity -= 0.03;
         turning = true;
       }
       if (keyMap["d"] || keyMap["ArrowRight"]) {
         playVideos();
         if (rightVelocity < getPerformance(hostCar.carType).turning)
-          rightVelocity += 0.1;
+          rightVelocity += 0.03;
         turning = true;
       }
       if (keyMap[" "]) {
@@ -411,10 +419,31 @@ export class PortFolioPool {
           "unknown",
           new THREE.Vector3(0, 0.5, 0)
         );
-        camera.position.set(0, 100, -1);
+        if (!chaseCam) {
+          camera.position.set(0, 100, -1);
+        }
         forwardVelocity = 0;
         rightVelocity = 0;
         keyDownMap["r"] = false;
+      }
+
+      if (keyDownMap["c"] || keyDownMap["C"]) {
+        chaseCam = !chaseCam;
+        camera.fov = chaseCam ? 55 : 30;
+        camera.updateProjectionMatrix();
+        if (chaseCam) {
+          carForward.set(0, 0, -1).applyQuaternion(hostCar.car.quaternion);
+          carForward.y = 0;
+          if (carForward.lengthSq() > 0.0001) {
+            smoothForward.copy(carForward.normalize());
+          }
+          smoothLookAt
+            .copy(hostCar.car.position)
+            .addScaledVector(smoothForward, 4);
+          smoothLookAt.y = 1;
+        }
+        keyDownMap["c"] = false;
+        keyDownMap["C"] = false;
       }
 
       if (keyDownMap["Tab"]) {
@@ -434,7 +463,9 @@ export class PortFolioPool {
         );
         forwardVelocity = 0;
         rightVelocity = 0;
-        camera.position.lerpVectors(new THREE.Vector3(0, 100, 0), v, 0.02);
+        if (!chaseCam) {
+          camera.position.lerpVectors(new THREE.Vector3(0, 100, 0), v, 0.02);
+        }
         keyDownMap["Tab"] = false;
       }
 
@@ -448,10 +479,11 @@ export class PortFolioPool {
         }
       }
       if (!turning) {
-        if (rightVelocity > getPerformance(hostCar.carType).turning) {
-          rightVelocity -= 0.05;
-        } else if (rightVelocity < -getPerformance(hostCar.carType).turning) {
-          rightVelocity += 0.05;
+        // Ease back to centre instead of snapping straight to 0
+        if (rightVelocity > 0.03) {
+          rightVelocity -= 0.03;
+        } else if (rightVelocity < -0.03) {
+          rightVelocity += 0.03;
         } else {
           rightVelocity = 0;
         }
@@ -469,12 +501,35 @@ export class PortFolioPool {
         hostCar.constraintRF.axisA.z = rightVelocity;
       }
 
-      camera.lookAt(hostCar.car.position);
-      camera.up.set(0, 0, 1);
+      if (chaseCam) {
+        carForward.set(0, 0, -1).applyQuaternion(hostCar.car.quaternion);
+        carForward.y = 0;
+        if (carForward.lengthSq() > 0.0001) {
+          carForward.normalize();
+          smoothForward.lerp(carForward, 0.08).normalize();
+        }
 
-      hostCar.car.getWorldPosition(v);
-      v.y = 100;
-      camera.position.lerpVectors(camera.position, v, 0.02);
+        const dampedY = (hostCar.car.position.y - 0.5) * 0.2;
+        chaseOffset
+          .set(hostCar.car.position.x, 5 + dampedY, hostCar.car.position.z)
+          .addScaledVector(smoothForward, -10);
+
+        chaseLookAtTarget
+          .set(hostCar.car.position.x, 1 + dampedY, hostCar.car.position.z)
+          .addScaledVector(smoothForward, 4);
+
+        camera.up.set(0, 1, 0);
+        camera.position.lerp(chaseOffset, 0.07);
+        smoothLookAt.lerp(chaseLookAtTarget, 0.12);
+        camera.lookAt(smoothLookAt);
+      } else {
+        camera.up.set(0, 0, 1);
+        camera.lookAt(hostCar.car.position);
+
+        hostCar.car.getWorldPosition(v);
+        v.y = 100;
+        camera.position.lerpVectors(camera.position, v, 0.02);
+      }
 
       render();
       // controls.update();

@@ -4,6 +4,7 @@ import {
   faArrowRight,
   faArrowTurnDown,
   faArrowUp,
+  faC,
   faGripLines,
   faR,
   faXmark
@@ -66,6 +67,12 @@ const Instruction = () => {
         <div className={styles.row}>
           <div>TAB</div>
           <div>Change Car</div>
+        </div>
+        <div className={styles.row}>
+          <div>
+            <FontAwesomeIcon icon={faC} />
+          </div>
+          <div>Change Camera</div>
         </div>
       </div>
     </div>
