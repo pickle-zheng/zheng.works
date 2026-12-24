@@ -22,7 +22,6 @@ const Canvas = () => {
   const [touch, setTouch] = useState<boolean | null>(null);
   const [progress, setProgress] = useState(0);
   const [loaded, setLoaded] = useState(false);
-  const [started, setStarted] = useState(false);
   const [speed, setSpeed] = useState(0);
   const [gear, setGear] = useState("1");
   const [nearby, setNearby] = useState<string | null>(null);
@@ -80,11 +79,6 @@ const Canvas = () => {
       poolRef.current = null;
     };
   }, [showToast]);
-
-  const start = useCallback(() => {
-    poolRef.current?.unlockAudio();
-    setStarted(true);
-  }, []);
 
   const travel = useCallback((id: SectionId) => {
     poolRef.current?.travelTo(id);
@@ -171,14 +165,8 @@ const Canvas = () => {
   return (
     <div className={styles.canvasWrapper}>
       <canvas ref={canvasRef} />
-      <LoadingScreen
-        progress={progress}
-        loaded={loaded}
-        started={started}
-        touch={compact}
-        onStart={start}
-      />
-      {started && settings && (
+      <LoadingScreen progress={progress} loaded={loaded} touch={compact} />
+      {loaded && settings && (
         <>
           {!compact && !isNeighborhood && (
             <MiniMap car={car} onTravel={travel} />

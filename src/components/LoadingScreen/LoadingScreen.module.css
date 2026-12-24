@@ -55,25 +55,6 @@
   transition: transform 0.3s ease;
 }
 
-.start {
-  margin: 12px 0 4px;
-  padding: 14px 32px;
-  border: none;
-  border-radius: 999px;
-  background: #ffd34e;
-  color: #18181a;
-  font: inherit;
-  font-size: 16px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: transform 0.15s ease;
-}
-
-.start:hover,
-.start:focus-visible {
-  transform: scale(1.05);
-}
-
 .hint {
   margin: 0;
   max-width: 320px;

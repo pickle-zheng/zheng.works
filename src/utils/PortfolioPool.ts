@@ -267,6 +267,7 @@ export class PortfolioPool {
 
     document.addEventListener("keydown", this.onKeyDown);
     document.addEventListener("keyup", this.onKeyUp);
+    window.addEventListener("pointerdown", this.onPointerDown);
     window.addEventListener("blur", this.onBlur);
     window.addEventListener("resize", this.onResize);
     this.timer.connect(document);
@@ -388,6 +389,10 @@ export class PortfolioPool {
 
   private onKeyUp = (e: KeyboardEvent) => {
     this.heldKeys[this.normalizeKey(e.key)] = false;
+  };
+
+  private onPointerDown = () => {
+    this.unlockAudio();
   };
 
   private onBlur = () => {
@@ -896,6 +901,7 @@ export class PortfolioPool {
     cancelAnimationFrame(this.frame);
     document.removeEventListener("keydown", this.onKeyDown);
     document.removeEventListener("keyup", this.onKeyUp);
+    window.removeEventListener("pointerdown", this.onPointerDown);
     window.removeEventListener("blur", this.onBlur);
     window.removeEventListener("resize", this.onResize);
     this.playground.ballBody.removeEventListener("collide", this.onBallCollide);
