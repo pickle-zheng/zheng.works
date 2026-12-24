@@ -80,6 +80,7 @@ export class PortfolioPool {
   dust: Dust;
   multiplayer: Multiplayer;
   sunLights: THREE.DirectionalLight[] = [];
+  sunOffsets: THREE.Vector3[] = [];
   moonLight: THREE.HemisphereLight;
   groundSize = { x: GROUND_SIZE, y: GROUND_SIZE };
   portfolioObjects: THREE.Object3D[] = [];
@@ -159,14 +160,18 @@ export class PortfolioPool {
       light.castShadow = index === 0;
       light.shadow.mapSize.set(shadowSize, shadowSize);
       light.shadow.camera.near = 0.5;
-      light.shadow.camera.far = 200;
-      const d = 120;
+      light.shadow.camera.far = 220;
+      light.shadow.bias = -0.0004;
+      light.shadow.normalBias = 0.03;
+      const d = 90;
       light.shadow.camera.left = -d;
       light.shadow.camera.right = d;
       light.shadow.camera.top = d;
       light.shadow.camera.bottom = -d;
       this.scene.add(light);
+      this.scene.add(light.target);
       this.sunLights.push(light);
+      this.sunOffsets.push(new THREE.Vector3(position[0], position[1], position[2]));
     });
     this.moonLight = new THREE.HemisphereLight(0x8fa8ff, 0x0b0b12, 0);
     this.scene.add(this.moonLight);
@@ -327,6 +332,7 @@ export class PortfolioPool {
     this.rightVelocity = 0;
     this.smoothedWheelSpeed = 0;
     this.skidMarks?.stop();
+    this.sound.setSlide(0);
     this.smoothForward.set(-Math.sin(yaw), 0, -Math.cos(yaw));
     this.smoothLookAt.set(x, 1, z).addScaledVector(this.smoothForward, 4);
   }
@@ -677,6 +683,13 @@ export class PortfolioPool {
     this.sound.setEngine(rpm, thrusting, this.shiftTimer > 0);
 
     const speed = this.hostCar.speed;
+    const kmh = speed * KMH_PER_MS;
+    const braking = Boolean(down) || handbrake;
+    const brakingSlide =
+      braking &&
+      kmh > 16 &&
+      (handbrake || (this.forwardVelocity <= 0 && this.forwardSpeed() > 1.8));
+    this.sound.setSlide(brakingSlide ? Math.min((kmh - 16) / 45, 1) : 0);
     const skidding =
       ((handbrake || powerDrifting) && speed > 3) ||
       (speed > 7 &&
@@ -750,6 +763,16 @@ export class PortfolioPool {
     this.carForward.set(0, 0, -1).applyQuaternion(this.hostCar.car.quaternion);
     const v = this.hostCar.carBody.velocity;
     return v.x * this.carForward.x + v.z * this.carForward.z;
+  }
+
+  private updateSunShadows() {
+    const { x, z } = this.hostCar.car.position;
+    this.sunLights.forEach((light, index) => {
+      const offset = this.sunOffsets[index];
+      light.position.set(x + offset.x, offset.y, z + offset.z);
+      light.target.position.set(x, 0, z);
+      light.target.updateMatrixWorld();
+    });
   }
 
   private updateCamera() {
@@ -854,6 +877,7 @@ export class PortfolioPool {
       }
       this.updateNearbyExperience();
     }
+    this.updateSunShadows();
     this.updateCamera();
     this.reportTelemetry(timestamp ?? 0);
 

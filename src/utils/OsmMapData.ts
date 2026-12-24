@@ -12,6 +12,7 @@ export type OsmBuilding = {
   id: number;
   polygon: Point2D[];
   height: number; // world units
+  kind: string;
 };
 
 export type OsmRoad = {
@@ -34,6 +35,7 @@ export type OsmNeighborhoodData = {
   roads: OsmRoad[];
   parks: OsmArea[];
   water: OsmArea[];
+  gardens: OsmArea[];
 };
 
 export type GeocodingResult = {
@@ -218,6 +220,7 @@ function parseOverpassResponse(
   const roads: OsmRoad[] = [];
   const parks: OsmArea[] = [];
   const water: OsmArea[] = [];
+  const gardens: OsmArea[] = [];
 
   const toPoints = (geom: LatLon[]): Point2D[] =>
     geom.map((p) => projectLatLon(p.lat, p.lon, lat, lon));
@@ -227,7 +230,8 @@ function parseOverpassResponse(
     buildings.push({
       id,
       polygon,
-      height: parseBuildingHeightMeters(id, tags) / WORLD_SCALE
+      height: parseBuildingHeightMeters(id, tags) / WORLD_SCALE,
+      kind: tags?.building ?? "yes"
     });
   };
 
@@ -250,6 +254,8 @@ function parseOverpassResponse(
         if (pts.length >= 3) water.push({ id: el.id, polygon: pts });
       } else if (isParkTags(tags)) {
         if (pts.length >= 3) parks.push({ id: el.id, polygon: pts });
+      } else if (tags.leisure === "garden") {
+        if (pts.length >= 3) gardens.push({ id: el.id, polygon: pts });
       }
     } else if (el.type === "relation" && el.members) {
       // Many buildings/parks/water are multipolygon relations, not ways.
@@ -266,6 +272,8 @@ function parseOverpassResponse(
           if (pts.length >= 3) water.push({ id, polygon: pts });
         } else if (isParkTags(tags)) {
           if (pts.length >= 3) parks.push({ id, polygon: pts });
+        } else if (tags.leisure === "garden") {
+          if (pts.length >= 3) gardens.push({ id, polygon: pts });
         }
       });
     }
@@ -278,7 +286,8 @@ function parseOverpassResponse(
     buildings,
     roads,
     parks,
-    water
+    water,
+    gardens
   };
 }
 
@@ -301,7 +310,7 @@ export async function fetchOsmNeighborhood(
   lon: number,
   radiusMeters = DEFAULT_RADIUS_METERS
 ): Promise<OsmNeighborhoodData> {
-  const key = `${lat.toFixed(4)},${lon.toFixed(4)},${radiusMeters}`;
+  const key = `v2:${lat.toFixed(4)},${lon.toFixed(4)},${radiusMeters}`;
   const cached = cache.get(key);
   if (cached) return cached;
 
@@ -316,6 +325,8 @@ export async function fetchOsmNeighborhood(
   relation["landuse"~"^(grass|meadow|recreation_ground|forest|park)$"](around:${radiusMeters},${lat},${lon});
   way["natural"="water"](around:${radiusMeters},${lat},${lon});
   relation["natural"="water"](around:${radiusMeters},${lat},${lon});
+  way["leisure"="garden"](around:${radiusMeters},${lat},${lon});
+  relation["leisure"="garden"](around:${radiusMeters},${lat},${lon});
 );
 out geom;`;
 

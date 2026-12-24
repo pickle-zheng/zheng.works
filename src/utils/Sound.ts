@@ -6,6 +6,11 @@ export class Sound {
   engineGain: GainNode | null = null;
   engineOscillators: OscillatorNode[] = [];
   engineFilter: BiquadFilterNode | null = null;
+  slideGain: GainNode | null = null;
+  slideFilter: BiquadFilterNode | null = null;
+  slideSource: AudioBufferSourceNode | null = null;
+  slideOscGain: GainNode | null = null;
+  slideOscillators: OscillatorNode[] = [];
   noiseBuffer: AudioBuffer | null = null;
   muted: boolean;
   lastImpact = 0;
@@ -53,6 +58,39 @@ export class Sound {
     this.noiseBuffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = this.noiseBuffer.getChannelData(0);
     for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
+
+    const slideHighpass = ctx.createBiquadFilter();
+    slideHighpass.type = "highpass";
+    slideHighpass.frequency.value = 380;
+    this.slideFilter = ctx.createBiquadFilter();
+    this.slideFilter.type = "lowpass";
+    this.slideFilter.frequency.value = 2200;
+    this.slideGain = ctx.createGain();
+    this.slideGain.gain.value = 0;
+    this.slideSource = ctx.createBufferSource();
+    this.slideSource.buffer = this.noiseBuffer;
+    this.slideSource.loop = true;
+    this.slideSource.connect(slideHighpass);
+    slideHighpass.connect(this.slideFilter);
+    this.slideFilter.connect(this.slideGain);
+    this.slideGain.connect(this.master);
+    this.slideSource.start();
+
+    this.slideOscGain = ctx.createGain();
+    this.slideOscGain.gain.value = 0;
+    this.slideOscGain.connect(this.master);
+    for (const [type, freq, detune] of [
+      ["sawtooth", 540, 0],
+      ["triangle", 760, 9]
+    ] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.value = freq;
+      osc.detune.value = detune;
+      osc.connect(this.slideOscGain);
+      osc.start();
+      this.slideOscillators.push(osc);
+    }
   }
 
   setMuted(muted: boolean) {
@@ -85,6 +123,27 @@ export class Sound {
       shifting ? 0.04 : 0.05 + r * 0.13 + (throttle ? 0.04 : 0),
       t,
       0.05
+    );
+  }
+
+  // intensity is 0..1 while the tires are sliding under braking.
+  setSlide(intensity: number) {
+    if (!this.ctx || !this.slideGain || !this.slideFilter || !this.slideOscGain) {
+      return;
+    }
+    if (this.ctx.state === "suspended") this.ctx.resume();
+    const t = this.ctx.currentTime;
+    const amount = Math.min(Math.max(intensity, 0), 1);
+    const fade = amount > 0 ? 0.025 : 0.07;
+    this.slideGain.gain.setTargetAtTime(amount * 0.42, t, fade);
+    this.slideOscGain.gain.setTargetAtTime(amount * 0.08, t, fade);
+    this.slideFilter.frequency.setTargetAtTime(1600 + amount * 900, t, 0.05);
+    this.slideOscillators.forEach((osc, i) =>
+      osc.frequency.setTargetAtTime(
+        (i === 0 ? 500 : 720) + amount * 180,
+        t,
+        0.05
+      )
     );
   }
 
@@ -160,6 +219,8 @@ export class Sound {
 
   dispose() {
     this.engineOscillators.forEach((osc) => osc.stop());
+    this.slideOscillators.forEach((osc) => osc.stop());
+    this.slideSource?.stop();
     this.ctx?.close();
     this.ctx = null;
   }

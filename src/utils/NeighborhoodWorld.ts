@@ -50,6 +50,54 @@ const HOUSE_PALETTE = [
   0xbfae9d
 ];
 
+const YARD_PALETTE = [0x5f9a4c, 0x6eaa55, 0x548c45, 0x79b35d, 0x4f8440];
+
+const HOUSE_BUILDING_KINDS = new Set([
+  "house",
+  "detached",
+  "semidetached_house",
+  "terrace",
+  "bungalow",
+  "cabin",
+  "farm",
+  "residential"
+]);
+
+const NON_HOUSE_BUILDING_KINDS = new Set([
+  "apartments",
+  "commercial",
+  "retail",
+  "industrial",
+  "warehouse",
+  "office",
+  "school",
+  "university",
+  "hospital",
+  "church",
+  "cathedral",
+  "hotel",
+  "supermarket",
+  "parking",
+  "garage",
+  "garages",
+  "roof",
+  "train_station",
+  "stadium",
+  "sports_hall",
+  "public",
+  "civic"
+]);
+
+type HouseLot = {
+  cx: number;
+  cz: number;
+  backX: number;
+  backZ: number;
+  width: number;
+  depth: number;
+  backExtent: number;
+};
+
 function polygonToShape(polygon: Point2D[]): THREE.Shape | null {
   if (polygon.length < 3) return null;
   const shape = new THREE.Shape();
@@ -139,6 +187,139 @@ function pointInPolygon(x: number, z: number, poly: Point2D[]): boolean {
   return inside;
 }
 
+function polygonCentroid(poly: Point2D[]): Point2D {
+  const last =
+    poly.length > 1 &&
+    poly[0][0] === poly[poly.length - 1][0] &&
+    poly[0][1] === poly[poly.length - 1][1]
+      ? poly.length - 1
+      : poly.length;
+  let x = 0;
+  let z = 0;
+  for (let i = 0; i < last; i++) {
+    x += poly[i][0];
+    z += poly[i][1];
+  }
+  const n = Math.max(last, 1);
+  return [x / n, z / n];
+}
+
+function closestPointOnSegment(
+  px: number,
+  pz: number,
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number
+): Point2D {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-8) return [x1, z1];
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (pz - z1) * dz) / lenSq));
+  return [x1 + dx * t, z1 + dz * t];
+}
+
+function nearestRoadPoint(
+  x: number,
+  z: number,
+  roads: OsmNeighborhoodData["roads"],
+  skipPaths: boolean
+): { x: number; z: number; dist: number } | null {
+  let best: { x: number; z: number; dist: number } | null = null;
+  for (const road of roads) {
+    if (skipPaths && FOOTWAY_KINDS.has(road.kind)) continue;
+    for (let i = 0; i < road.points.length - 1; i++) {
+      const [x1, z1] = road.points[i];
+      const [x2, z2] = road.points[i + 1];
+      const [cx, cz] = closestPointOnSegment(x, z, x1, z1, x2, z2);
+      const dist = Math.hypot(x - cx, z - cz);
+      if (!best || dist < best.dist) best = { x: cx, z: cz, dist };
+    }
+  }
+  return best;
+}
+
+function minDistToRoads(
+  x: number,
+  z: number,
+  roads: OsmNeighborhoodData["roads"]
+): number {
+  let best = Infinity;
+  for (const road of roads) {
+    const pad = road.width / 2 + 0.35;
+    for (let i = 0; i < road.points.length - 1; i++) {
+      const [x1, z1] = road.points[i];
+      const [x2, z2] = road.points[i + 1];
+      const [cx, cz] = closestPointOnSegment(x, z, x1, z1, x2, z2);
+      best = Math.min(best, Math.hypot(x - cx, z - cz) - pad);
+    }
+  }
+  return best;
+}
+
+function footprintSize(poly: Point2D[]) {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const [x, z] of poly) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  return { w: maxX - minX, d: maxZ - minZ };
+}
+
+function isHouseBuilding(building: {
+  polygon: Point2D[];
+  height: number;
+  kind: string;
+}): boolean {
+  if (NON_HOUSE_BUILDING_KINDS.has(building.kind)) return false;
+  if (HOUSE_BUILDING_KINDS.has(building.kind)) return true;
+  const { w, d } = footprintSize(building.polygon);
+  return building.height <= 6.5 && Math.max(w, d) <= 11 && w * d <= 70;
+}
+
+function orientedRect(
+  cx: number,
+  cz: number,
+  backX: number,
+  backZ: number,
+  halfWidth: number,
+  halfDepth: number
+): Point2D[] {
+  const alongX = -backZ;
+  const alongZ = backX;
+  return [
+    [cx - alongX * halfWidth - backX * halfDepth, cz - alongZ * halfWidth - backZ * halfDepth],
+    [cx + alongX * halfWidth - backX * halfDepth, cz + alongZ * halfWidth - backZ * halfDepth],
+    [cx + alongX * halfWidth + backX * halfDepth, cz + alongZ * halfWidth + backZ * halfDepth],
+    [cx - alongX * halfWidth + backX * halfDepth, cz - alongZ * halfWidth + backZ * halfDepth]
+  ];
+}
+
+function applyGroundOffset(
+  material: THREE.MeshStandardMaterial,
+  units: number
+) {
+  material.polygonOffset = true;
+  material.polygonOffsetFactor = -1;
+  material.polygonOffsetUnits = units;
+}
+
+function yardSamplePoints(polygon: Point2D[]): Point2D[] {
+  const [cx, cz] = polygonCentroid(polygon);
+  const samples: Point2D[] = [[cx, cz]];
+  for (const [x, z] of polygon) {
+    samples.push([x, z]);
+    samples.push([(x + cx) / 2, (z + cz) / 2]);
+  }
+  return samples;
+}
+
 export class NeighborhoodWorld {
   scene: THREE.Scene;
   world: CANNON.World;
@@ -161,11 +342,13 @@ export class NeighborhoodWorld {
     this.group.name = "NeighborhoodWorld";
 
     this.buildGround(data.radiusWorld, satellite, showSatellite);
-    this.buildAreas(data.parks, 0.02, 0x44754a);
-    this.buildAreas(data.water, 0.025, 0x2f6da3);
+    this.buildAreas(data.parks, 0.04, 0x44754a);
+    this.buildAreas(data.water, 0.045, 0x2f6da3);
+    this.buildAreas(data.gardens ?? [], 0.035, 0x5b8f4a);
     this.buildRoads(data);
     this.buildBuildings(data);
-    this.buildProceduralHouses(data);
+    const proceduralLots = this.buildProceduralHouses(data);
+    this.buildBackyards(data, proceduralLots);
     this.buildParkTrees(data);
 
     this.spawn = this.findSpawnPoint(data);
@@ -187,6 +370,7 @@ export class NeighborhoodWorld {
       roughness: 0.95,
       metalness: 0
     });
+    applyGroundOffset(baseMat, 1);
     const baseMesh = new THREE.Mesh(baseGeo, baseMat);
     baseMesh.rotateX(-Math.PI / 2);
     baseMesh.receiveShadow = true;
@@ -200,9 +384,10 @@ export class NeighborhoodWorld {
         roughness: 0.9,
         metalness: 0
       });
+      applyGroundOffset(satMat, -1);
       const satMesh = new THREE.Mesh(satGeo, satMat);
       satMesh.rotateX(-Math.PI / 2);
-      satMesh.position.set(satellite.offsetX, 0.01, satellite.offsetZ);
+      satMesh.position.set(satellite.offsetX, 0.02, satellite.offsetZ);
       satMesh.receiveShadow = true;
       satMesh.visible = showSatellite;
       this.satelliteMesh = satMesh;
@@ -233,15 +418,14 @@ export class NeighborhoodWorld {
     geos.forEach((g) => g.dispose());
     if (!merged) return;
 
-    const mesh = new THREE.Mesh(
-      merged,
-      new THREE.MeshStandardMaterial({
-        color: colorHex,
-        roughness: 0.9,
-        metalness: 0,
-        side: THREE.DoubleSide
-      })
-    );
+    const material = new THREE.MeshStandardMaterial({
+      color: colorHex,
+      roughness: 0.9,
+      metalness: 0,
+      side: THREE.FrontSide
+    });
+    applyGroundOffset(material, -2);
+    const mesh = new THREE.Mesh(merged, material);
     mesh.receiveShadow = true;
     this.group.add(mesh);
   }
@@ -255,7 +439,7 @@ export class NeighborhoodWorld {
       const geo = buildRibbonGeometry(
         road.points,
         road.width,
-        isPath ? 0.032 : 0.045
+        isPath ? 0.055 : 0.07
       );
       if (!geo) continue;
       if (isPath) pathGeos.push(geo);
@@ -266,15 +450,14 @@ export class NeighborhoodWorld {
       const merged = mergeGeometries(roadGeos, false);
       roadGeos.forEach((g) => g.dispose());
       if (merged) {
-        const mesh = new THREE.Mesh(
-          merged,
-          new THREE.MeshStandardMaterial({
-            color: 0x212429,
-            roughness: 0.85,
-            metalness: 0.05,
-            side: THREE.DoubleSide
-          })
-        );
+        const material = new THREE.MeshStandardMaterial({
+          color: 0x212429,
+          roughness: 0.85,
+          metalness: 0.05,
+          side: THREE.FrontSide
+        });
+        applyGroundOffset(material, -4);
+        const mesh = new THREE.Mesh(merged, material);
         mesh.receiveShadow = true;
         this.group.add(mesh);
       }
@@ -284,15 +467,14 @@ export class NeighborhoodWorld {
       const merged = mergeGeometries(pathGeos, false);
       pathGeos.forEach((g) => g.dispose());
       if (merged) {
-        const mesh = new THREE.Mesh(
-          merged,
-          new THREE.MeshStandardMaterial({
-            color: 0x8a8578,
-            roughness: 0.9,
-            metalness: 0,
-            side: THREE.DoubleSide
-          })
-        );
+        const material = new THREE.MeshStandardMaterial({
+          color: 0x8a8578,
+          roughness: 0.9,
+          metalness: 0,
+          side: THREE.FrontSide
+        });
+        applyGroundOffset(material, -3);
+        const mesh = new THREE.Mesh(merged, material);
         mesh.receiveShadow = true;
         this.group.add(mesh);
       }
@@ -328,6 +510,7 @@ export class NeighborhoodWorld {
           steps: 1
         });
         extrude.rotateX(-Math.PI / 2);
+        extrude.translate(0, 0.02, 0);
         const norm = normalizeForMerge(extrude);
         const colorHex =
           BUILDING_PALETTE[Math.abs(b.id) % BUILDING_PALETTE.length];
@@ -372,7 +555,7 @@ export class NeighborhoodWorld {
   // streets of houses unmapped). Fill gaps with procedural low-poly houses
   // along residential roads so every neighborhood looks built, while
   // skipping spots already occupied by mapped buildings, parks, or water.
-  private buildProceduralHouses(data: OsmNeighborhoodData) {
+  private buildProceduralHouses(data: OsmNeighborhoodData): HouseLot[] {
     const rand = (n: number) => {
       const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
       return x - Math.floor(x);
@@ -403,6 +586,7 @@ export class NeighborhoodWorld {
     for (const road of data.roads) roadPoints.push(...road.points);
 
     const placed: { x: number; z: number }[] = [];
+    const lots: HouseLot[] = [];
     const geos: THREE.BufferGeometry[] = [];
     const maxHouses = 600;
     let counter = 0;
@@ -411,6 +595,9 @@ export class NeighborhoodWorld {
       if (Math.hypot(x, z) > data.radiusWorld * 0.98) return false;
       for (const park of data.parks) {
         if (pointInPolygon(x, z, park.polygon)) return false;
+      }
+      for (const garden of data.gardens ?? []) {
+        if (pointInPolygon(x, z, garden.polygon)) return false;
       }
       for (const water of data.water) {
         if (pointInPolygon(x, z, water.polygon)) return false;
@@ -474,7 +661,7 @@ export class NeighborhoodWorld {
             const h = 1.7 + rand(counter * 3 + 3) * 0.9;
             const geo = new THREE.BoxGeometry(w, h, d);
             geo.rotateY(yaw);
-            geo.translate(px, h / 2, pz);
+            geo.translate(px, h / 2 + 0.02, pz);
             const norm = normalizeForMerge(geo);
             addVertexColor(
               norm,
@@ -482,6 +669,15 @@ export class NeighborhoodWorld {
             );
             geos.push(norm);
             placed.push({ x: px, z: pz });
+            lots.push({
+              cx: px,
+              cz: pz,
+              backX: nx * side,
+              backZ: nz * side,
+              width: w,
+              depth: d,
+              backExtent: d / 2
+            });
 
             const body = new CANNON.Body({ mass: 0 });
             body.addShape(
@@ -497,10 +693,10 @@ export class NeighborhoodWorld {
     }
 
     this.proceduralCount = geos.length;
-    if (geos.length === 0) return;
+    if (geos.length === 0) return lots;
     const merged = mergeGeometries(geos, false);
     geos.forEach((g) => g.dispose());
-    if (!merged) return;
+    if (!merged) return lots;
 
     const mesh = new THREE.Mesh(
       merged,
@@ -515,6 +711,202 @@ export class NeighborhoodWorld {
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     this.group.add(mesh);
+    return lots;
+  }
+
+  private buildBackyards(data: OsmNeighborhoodData, proceduralLots: HouseLot[]) {
+    const lots: HouseLot[] = [...proceduralLots];
+    const buildingBoxes = data.buildings.map((b) => {
+      const { w, d } = footprintSize(b.polygon);
+      const [cx, cz] = polygonCentroid(b.polygon);
+      return { cx, cz, w, d, polygon: b.polygon };
+    });
+
+    for (const building of data.buildings) {
+      if (!isHouseBuilding(building)) continue;
+      const [cx, cz] = polygonCentroid(building.polygon);
+      const road =
+        nearestRoadPoint(cx, cz, data.roads, true) ??
+        nearestRoadPoint(cx, cz, data.roads, false);
+      if (!road || road.dist < 1.2 || road.dist > 16) continue;
+      const backX = cx - road.x;
+      const backZ = cz - road.z;
+      const backLen = Math.hypot(backX, backZ);
+      if (backLen < 0.4) continue;
+      const nx = backX / backLen;
+      const nz = backZ / backLen;
+      const alongX = -nz;
+      const alongZ = nx;
+      let minA = Infinity;
+      let maxA = -Infinity;
+      let minB = Infinity;
+      let maxB = -Infinity;
+      for (const [x, z] of building.polygon) {
+        const a = (x - cx) * alongX + (z - cz) * alongZ;
+        const b = (x - cx) * nx + (z - cz) * nz;
+        if (a < minA) minA = a;
+        if (a > maxA) maxA = a;
+        if (b < minB) minB = b;
+        if (b > maxB) maxB = b;
+      }
+      lots.push({
+        cx,
+        cz,
+        backX: nx,
+        backZ: nz,
+        width: Math.max(2.4, maxA - minA),
+        depth: Math.max(2.2, maxB - minB),
+        backExtent: Math.max(1.1, maxB)
+      });
+    }
+
+    const geos: THREE.BufferGeometry[] = [];
+    const treePositions: [number, number][] = [];
+    const placedYards: { x: number; z: number }[] = [];
+    const maxYards = 700;
+
+    const yardIsClear = (polygon: Point2D[], house: HouseLot): boolean => {
+      const samples = yardSamplePoints(polygon);
+      for (const [x, z] of samples) {
+        if (Math.hypot(x, z) > data.radiusWorld * 0.98) return false;
+        if (minDistToRoads(x, z, data.roads) < 0) return false;
+        for (const water of data.water) {
+          if (pointInPolygon(x, z, water.polygon)) return false;
+        }
+        for (const box of buildingBoxes) {
+          const insideHouse =
+            Math.hypot(box.cx - house.cx, box.cz - house.cz) < 0.8;
+          if (insideHouse) continue;
+          if (pointInPolygon(x, z, box.polygon)) return false;
+          if (
+            Math.abs(x - box.cx) < box.w * 0.42 &&
+            Math.abs(z - box.cz) < box.d * 0.42
+          ) {
+            return false;
+          }
+        }
+        for (const other of lots) {
+          if (Math.hypot(other.cx - house.cx, other.cz - house.cz) < 0.5) {
+            continue;
+          }
+          if (
+            Math.hypot(x - other.cx, z - other.cz) <
+            Math.max(other.width, other.depth) * 0.48
+          ) {
+            return false;
+          }
+        }
+      }
+      const [yx, yz] = polygonCentroid(polygon);
+      for (const yard of placedYards) {
+        if (Math.hypot(yx - yard.x, yz - yard.z) < 3.2) return false;
+      }
+      return true;
+    };
+
+    lots.forEach((lot, index) => {
+      if (geos.length >= maxYards) return;
+      const yardDepth = Math.min(6.2, Math.max(2.8, lot.depth * 0.85 + 1.4));
+      const yardWidth = Math.max(2.6, lot.width * 1.06);
+      const backOffset = lot.backExtent + yardDepth / 2 + 0.08;
+      const yx = lot.cx + lot.backX * backOffset;
+      const yz = lot.cz + lot.backZ * backOffset;
+
+      for (const garden of data.gardens ?? []) {
+        if (pointInPolygon(yx, yz, garden.polygon)) return;
+      }
+      for (const park of data.parks) {
+        if (pointInPolygon(yx, yz, park.polygon)) return;
+      }
+
+      const polygon = orientedRect(
+        yx,
+        yz,
+        lot.backX,
+        lot.backZ,
+        yardWidth / 2,
+        yardDepth / 2
+      );
+      if (!yardIsClear(polygon, lot)) return;
+
+      const shape = polygonToShape(polygon);
+      if (!shape) return;
+      try {
+        const geo = new THREE.ShapeGeometry(shape);
+        geo.rotateX(-Math.PI / 2);
+        geo.translate(0, 0.03, 0);
+        const norm = normalizeForMerge(geo);
+        addVertexColor(norm, YARD_PALETTE[index % YARD_PALETTE.length]);
+        geos.push(norm);
+        placedYards.push({ x: yx, z: yz });
+        if (index % 3 === 0) {
+          treePositions.push([
+            yx + lot.backX * yardDepth * 0.18,
+            yz + lot.backZ * yardDepth * 0.18
+          ]);
+        }
+      } catch {
+        // Skip degenerate yard polygons
+      }
+    });
+
+    if (geos.length > 0) {
+      const merged = mergeGeometries(geos, false);
+      geos.forEach((g) => g.dispose());
+      if (merged) {
+        const material = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.92,
+          metalness: 0,
+          side: THREE.FrontSide
+        });
+        applyGroundOffset(material, -2);
+        const mesh = new THREE.Mesh(merged, material);
+        mesh.receiveShadow = true;
+        this.group.add(mesh);
+      }
+    }
+
+    this.buildYardTrees(treePositions);
+  }
+
+  private buildYardTrees(positions: [number, number][]) {
+    if (positions.length === 0) return;
+
+    const trunkGeo = new THREE.CylinderGeometry(0.1, 0.16, 0.9, 5);
+    const trunkMat = new THREE.MeshStandardMaterial({
+      color: 0x6b4c35,
+      flatShading: true
+    });
+    const canopyGeo = new THREE.SphereGeometry(0.55, 6, 5);
+    const canopyMat = new THREE.MeshStandardMaterial({
+      color: 0x3d8a45,
+      flatShading: true
+    });
+
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, positions.length);
+    const canopies = new THREE.InstancedMesh(
+      canopyGeo,
+      canopyMat,
+      positions.length
+    );
+    canopies.castShadow = true;
+
+    const dummy = new THREE.Object3D();
+    positions.forEach(([x, z], i) => {
+      const scale = 0.75 + ((i * 29) % 8) * 0.05;
+      dummy.position.set(x, 0.45 * scale, z);
+      dummy.scale.setScalar(scale);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(x, 1.15 * scale, z);
+      dummy.updateMatrix();
+      canopies.setMatrixAt(i, dummy.matrix);
+    });
+    trunks.instanceMatrix.needsUpdate = true;
+    canopies.instanceMatrix.needsUpdate = true;
+    this.group.add(trunks, canopies);
   }
 
   private buildParkTrees(data: OsmNeighborhoodData) {
