@@ -13,6 +13,11 @@ import { Collectibles } from "./Collectibles";
 import { Dust, SkidMarks } from "./Effects";
 import { Sound } from "./Sound";
 import { Multiplayer } from "./Multiplayer";
+import { NeighborhoodWorld } from "./NeighborhoodWorld";
+import {
+  fetchOsmNeighborhood,
+  loadSatelliteGroundTexture
+} from "./OsmMapData";
 import {
   EXPERIENCES,
   GROUND_SIZE,
@@ -24,11 +29,15 @@ import {
 const KMH_PER_MS = 3.6 * 2.25;
 const BACKGROUND = 0x18181a;
 
+export type WorldMode = "portfolio" | "neighborhood";
+
 export type PoolSettings = {
   chaseCam: boolean;
   night: boolean;
   muted: boolean;
   carType: CarType;
+  worldMode: WorldMode;
+  satelliteGround: boolean;
 };
 
 // Normalized speed thresholds for 4 long forward gears (with hysteresis to avoid hunting).
@@ -73,6 +82,10 @@ export class PortfolioPool {
   sunLights: THREE.DirectionalLight[] = [];
   moonLight: THREE.HemisphereLight;
   groundSize = { x: GROUND_SIZE, y: GROUND_SIZE };
+  portfolioObjects: THREE.Object3D[] = [];
+  portfolioBodies: CANNON.Body[] = [];
+  neighborhood: NeighborhoodWorld | null = null;
+  neighborhoodRequestId = 0;
 
   settings: PoolSettings;
   goals = 0;
@@ -116,7 +129,9 @@ export class PortfolioPool {
       chaseCam: false,
       night: false,
       muted: this.sound.muted,
-      carType: CAR_TYPES[0]
+      carType: CAR_TYPES[0],
+      worldMode: "portfolio",
+      satelliteGround: false
     };
 
     this.loaderManager.onProgress = (_url, loaded, total) =>
@@ -177,9 +192,27 @@ export class PortfolioPool {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.world.gravity.set(0, -50, 0);
-    this.createGround();
+    // Neighborhood mode can add hundreds of static building colliders;
+    // SAP broadphase keeps that cheap (naive O(n^2) pairs would spike).
+    this.world.broadphase = new CANNON.SAPBroadphase(this.world);
+
+    // Permanent infinite ground plane at y = 0 shared by both Portfolio and Neighborhood modes.
+    const groundMaterial = new CANNON.Material("groundMaterial");
+    groundMaterial.friction = 0.6;
+    groundMaterial.restitution = 0.6;
+    const groundBody = new CANNON.Body({ mass: 0, material: groundMaterial });
+    groundBody.addShape(new CANNON.Plane());
+    groundBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+    this.world.addBody(groundBody);
 
     this.hostCar = this.spawnCar(SECTIONS[0].x, SECTIONS[0].z, SECTIONS[0].yaw);
+    this.skidMarks = new SkidMarks(this.scene, lowPower ? 300 : 600);
+    this.dust = new Dust(this.scene, lowPower ? 40 : 80);
+
+    const baseSceneCount = this.scene.children.length;
+    const baseBodies = new Set(this.world.bodies);
+
+    this.createGround();
 
     const treeCount = lowPower ? 12 : 25;
     for (let i = 0; i < treeCount; i++) {
@@ -203,8 +236,10 @@ export class PortfolioPool {
     this.catSection = new CATSection(this.scene, this.world);
     this.playground = new Playground(this.scene, this.world);
     this.collectibles = new Collectibles(this.scene);
-    this.skidMarks = new SkidMarks(this.scene, lowPower ? 300 : 600);
-    this.dust = new Dust(this.scene, lowPower ? 40 : 80);
+
+    this.portfolioObjects = this.scene.children.slice(baseSceneCount);
+    this.portfolioBodies = this.world.bodies.filter((b) => !baseBodies.has(b));
+
     this.multiplayer = new Multiplayer(this.scene, this.loaderManager, {
       onPeersChange: (count) => this.callbacks.onPeersChange?.(count),
       onPeerState: (state, taken) => {
@@ -242,16 +277,6 @@ export class PortfolioPool {
   }
 
   private createGround() {
-    const groundMaterial = new CANNON.Material("groundMaterial");
-    groundMaterial.friction = 0.6;
-    groundMaterial.restitution = 0.6;
-    const groundBody = new CANNON.Body({ mass: 0, material: groundMaterial });
-    groundBody.addShape(
-      new CANNON.Box(new CANNON.Vec3(GROUND_SIZE / 2, 1, GROUND_SIZE / 2))
-    );
-    groundBody.position.set(0, -1, 0);
-    this.world.addBody(groundBody);
-
     const geometry = new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE);
     const base = new THREE.Mesh(
       geometry,
@@ -353,7 +378,7 @@ export class PortfolioPool {
     if (e.repeat) return;
 
     const section = SECTIONS.find((s) => s.key === key);
-    if (section) this.travelTo(section.id);
+    if (section && this.settings.worldMode === "portfolio") this.travelTo(section.id);
     else if (key === "r") this.resetCar();
     else if (key === "Tab") this.nextCar();
     else if (key === "c") this.toggleCamera();
@@ -403,8 +428,88 @@ export class PortfolioPool {
   }
 
   resetCar() {
+    if (this.settings.worldMode === "neighborhood" && this.neighborhood) {
+      const { x, z, yaw } = this.neighborhood.spawn;
+      this.moveCar(x, z, yaw);
+      return;
+    }
     const { x, z } = this.hostCar.carBody.position;
     this.moveCar(x, z, this.carYaw());
+  }
+
+  private setPortfolioActive(active: boolean) {
+    for (const obj of this.portfolioObjects) {
+      obj.visible = active;
+    }
+    if (active) {
+      for (const body of this.portfolioBodies) {
+        if (!this.world.bodies.includes(body)) {
+          this.world.addBody(body);
+        }
+      }
+    } else {
+      for (const body of this.portfolioBodies) {
+        if (this.world.bodies.includes(body)) {
+          this.world.removeBody(body);
+        }
+      }
+    }
+  }
+
+  async enterNeighborhood(lat: number, lon: number) {
+    const reqId = ++this.neighborhoodRequestId;
+    const [osm, satellite] = await Promise.all([
+      fetchOsmNeighborhood(lat, lon),
+      loadSatelliteGroundTexture(lat, lon).catch(() => null)
+    ]);
+    if (this.disposed || reqId !== this.neighborhoodRequestId) {
+      satellite?.texture.dispose();
+      return;
+    }
+
+    this.neighborhood?.dispose();
+    this.setPortfolioActive(false);
+
+    this.neighborhood = new NeighborhoodWorld(
+      this.scene,
+      this.world,
+      osm,
+      satellite,
+      this.settings.satelliteGround
+    );
+    const { x, z, yaw } = this.neighborhood.spawn;
+    this.moveCar(x, z, yaw);
+
+    if (this.nearbyExperience !== null) {
+      this.nearbyExperience = null;
+      this.callbacks.onNearbyExperience?.(null);
+    }
+
+    this.settings.worldMode = "neighborhood";
+    this.emitSettings();
+    return {
+      buildings: osm.buildings.length + (this.neighborhood?.proceduralCount ?? 0),
+      roads: osm.roads.length,
+      parks: osm.parks.length
+    };
+  }
+
+  exitNeighborhood() {
+    this.neighborhoodRequestId += 1;
+    if (this.neighborhood) {
+      this.neighborhood.dispose();
+      this.neighborhood = null;
+    }
+    this.setPortfolioActive(true);
+    this.moveCar(SECTIONS[0].x, SECTIONS[0].z, SECTIONS[0].yaw);
+    this.settings.worldMode = "portfolio";
+    this.emitSettings();
+  }
+
+  toggleSatelliteGround() {
+    this.settings.satelliteGround = !this.settings.satelliteGround;
+    this.neighborhood?.setSatelliteVisible(this.settings.satelliteGround);
+    this.emitSettings();
   }
 
   nextCar() {
@@ -703,16 +808,18 @@ export class PortfolioPool {
     this.world.step(1 / 60, delta, 5);
 
     this.hostCar.update();
-    const scored = this.playground.updateBallPosition();
-    if (scored) this.scoreGoal();
-    if (this.localBallTouch > 0 && this.localBallTouch === this.lastBallTouch) {
-      this.multiplayer.broadcastBall(
-        { ...this.playground.getBallState(), touchTime: this.localBallTouch },
-        timestamp ?? 0,
-        scored
-      );
+    if (this.settings.worldMode === "portfolio") {
+      const scored = this.playground.updateBallPosition();
+      if (scored) this.scoreGoal();
+      if (this.localBallTouch > 0 && this.localBallTouch === this.lastBallTouch) {
+        this.multiplayer.broadcastBall(
+          { ...this.playground.getBallState(), touchTime: this.localBallTouch },
+          timestamp ?? 0,
+          scored
+        );
+      }
+      this.experienceBlocks.forEach((block) => block.updatePosition());
     }
-    this.experienceBlocks.forEach((block) => block.updatePosition());
 
     this.drive(delta);
     this.dust.update(delta);
@@ -730,17 +837,18 @@ export class PortfolioPool {
       timestamp ?? 0
     );
 
-    if (
-      this.collectibles.update(this.timer.getElapsed(), this.hostCar.car.position)
-    ) {
-      this.sound.collect();
-      this.callbacks.onCollect?.(
-        this.collectibles.collectedCount,
-        this.collectibles.total
-      );
+    if (this.settings.worldMode === "portfolio") {
+      if (
+        this.collectibles.update(this.timer.getElapsed(), this.hostCar.car.position)
+      ) {
+        this.sound.collect();
+        this.callbacks.onCollect?.(
+          this.collectibles.collectedCount,
+          this.collectibles.total
+        );
+      }
+      this.updateNearbyExperience();
     }
-
-    this.updateNearbyExperience();
     this.updateCamera();
     this.reportTelemetry(timestamp ?? 0);
 
@@ -794,6 +902,7 @@ export class PortfolioPool {
     this.timer.dispose();
     this.multiplayer.dispose();
     this.hostCar.dispose();
+    this.neighborhood?.dispose();
     this.catSection.dispose();
     this.sound.dispose();
     this.scene.traverse((child) => {

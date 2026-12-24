@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { PoolSettings, PortfolioPool } from "../../utils/PortfolioPool";
+import { searchLocation } from "../../utils/OsmMapData";
 import { EXPERIENCES, SectionId } from "../../utils/portfolioData";
 import LoadingScreen from "../LoadingScreen/LoadingScreen";
 import Hud from "../Hud/Hud";
@@ -31,6 +32,7 @@ const Canvas = () => {
   const [settings, setSettings] = useState<PoolSettings | null>(null);
   const [peers, setPeers] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+  const [neighborhoodLoading, setNeighborhoodLoading] = useState(false);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -38,7 +40,7 @@ const Canvas = () => {
 
   useEffect(() => {
     if (!toast) return;
-    const timeout = setTimeout(() => setToast(null), 1800);
+    const timeout = setTimeout(() => setToast(null), 3200);
     return () => clearTimeout(timeout);
   }, [toast]);
 
@@ -88,8 +90,83 @@ const Canvas = () => {
     poolRef.current?.travelTo(id);
   }, []);
 
+  const loadNeighborhoodAt = useCallback(
+    async (lat: number, lon: number, label?: string) => {
+      if (!poolRef.current) return;
+      setNeighborhoodLoading(true);
+      showToast(
+        label ? `Building ${label}...` : "Building your neighborhood..."
+      );
+      try {
+        const stats = await poolRef.current.enterNeighborhood(lat, lon);
+        if (stats) {
+          showToast(
+            `${stats.buildings} buildings · ${stats.roads} roads loaded`
+          );
+        } else {
+          showToast(
+            label ? `Driving in ${label}` : "Welcome to your neighborhood!"
+          );
+        }
+      } catch {
+        showToast("Could not load map data — try another area");
+      } finally {
+        setNeighborhoodLoading(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleEnterNeighborhood = useCallback(() => {
+    if (neighborhoodLoading) return;
+    if (!navigator.geolocation) {
+      loadNeighborhoodAt(37.7749, -122.4194, "San Francisco");
+      return;
+    }
+    setNeighborhoodLoading(true);
+    showToast("Finding your location...");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        loadNeighborhoodAt(pos.coords.latitude, pos.coords.longitude);
+      },
+      () => {
+        loadNeighborhoodAt(37.7749, -122.4194, "San Francisco");
+      },
+      { timeout: 8000, maximumAge: 60_000 }
+    );
+  }, [loadNeighborhoodAt, neighborhoodLoading, showToast]);
+
+  const handleSearchLocation = useCallback(
+    async (query: string) => {
+      if (neighborhoodLoading) return;
+      setNeighborhoodLoading(true);
+      showToast(`Searching "${query}"...`);
+      try {
+        const results = await searchLocation(query);
+        if (results.length === 0) {
+          showToast("Location not found");
+          setNeighborhoodLoading(false);
+          return;
+        }
+        const first = results[0];
+        const shortLabel = first.label.split(",")[0];
+        await loadNeighborhoodAt(first.lat, first.lon, shortLabel);
+      } catch {
+        showToast("Search failed — please try again");
+        setNeighborhoodLoading(false);
+      }
+    },
+    [loadNeighborhoodAt, neighborhoodLoading, showToast]
+  );
+
+  const handleExitNeighborhood = useCallback(() => {
+    poolRef.current?.exitNeighborhood();
+    showToast("Back in Portfolio World");
+  }, [showToast]);
+
   const experience = EXPERIENCES.find((e) => e.id === nearby) ?? null;
   const compact = touch === true;
+  const isNeighborhood = settings?.worldMode === "neighborhood";
 
   return (
     <div className={styles.canvasWrapper}>
@@ -103,7 +180,9 @@ const Canvas = () => {
       />
       {started && settings && (
         <>
-          {!compact && <MiniMap car={car} onTravel={travel} />}
+          {!compact && !isNeighborhood && (
+            <MiniMap car={car} onTravel={travel} />
+          )}
           {!compact && <Instruction />}
           <Hud
             speed={speed}
@@ -114,13 +193,20 @@ const Canvas = () => {
             peers={peers}
             settings={settings}
             compact={compact}
+            neighborhoodLoading={neighborhoodLoading}
             onTravel={travel}
             onToggleCamera={() => poolRef.current?.toggleCamera()}
             onToggleNight={() => poolRef.current?.toggleNight()}
             onToggleMute={() => poolRef.current?.toggleMute()}
             onNextCar={() => poolRef.current?.nextCar()}
+            onEnterNeighborhood={handleEnterNeighborhood}
+            onExitNeighborhood={handleExitNeighborhood}
+            onSearchLocation={handleSearchLocation}
+            onToggleSatellite={() => poolRef.current?.toggleSatelliteGround()}
           />
-          <ExperienceCard experience={experience} compact={compact} />
+          {!isNeighborhood && (
+            <ExperienceCard experience={experience} compact={compact} />
+          )}
           {compact && (
             <TouchControls
               onKey={(key, pressed) =>

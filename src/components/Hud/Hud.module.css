@@ -37,6 +37,46 @@
   background: rgba(255, 255, 255, 0.14);
 }
 
+.navButtonAccent {
+  color: #ffd34e;
+}
+
+.navButtonActive {
+  background: rgba(255, 211, 78, 0.22);
+  color: #ffd34e;
+}
+
+.searchForm {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 8px;
+}
+
+.searchInput {
+  width: 170px;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.searchInput::placeholder {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.searchInput:focus {
+  border-color: rgba(255, 211, 78, 0.6);
+}
+
+.navCompact .searchInput {
+  width: 120px;
+}
+
 .toggles {
   position: fixed;
   left: 20px;
